@@ -548,6 +548,433 @@ function DilCodeBlock({ code, language }: { code: string; language?: string }) {
   );
 }
 
+type ChartSeriesSpec = {
+  dataKey: string;
+  label: string;
+  color?: string;
+  valuePrefix?: string;
+  valueSuffix?: string;
+};
+
+type ChartsWidgetV2Spec = {
+  chartType: "line" | "area" | "bar" | "scatter";
+  title?: string;
+  subtitle?: string;
+  xKey: string;
+  xAxisLabel?: string;
+  yAxisLabel?: string;
+  xAxisScale?: string;
+  yAxisMin?: number;
+  yAxisMax?: number;
+  series: ChartSeriesSpec[];
+  data: Array<Record<string, unknown>>;
+};
+
+const CHART_PALETTE = [
+  "#1e6b5a",
+  "#2563eb",
+  "#d97706",
+  "#7c3aed",
+  "#e11d48",
+  "#0891b2"
+];
+
+function stripGenuiControlMarkers(raw: string): string {
+  return raw.replace(/[\uE200-\uE20F]/g, "");
+}
+
+function extractGenuiJsonPayload(raw: string): unknown {
+  const cleaned = stripGenuiControlMarkers(raw).trim();
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  try {
+    return JSON.parse(cleaned.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+}
+
+function parseChartsWidgetV2(widget: ClientDefinedWidgetData): ChartsWidgetV2Spec | null {
+  const isChartCandidate =
+    widget.widgetType === "charts_widget_v2"
+    || widget.language === "recharts-json"
+    || widget.category === "visualization"
+    || (typeof widget.matchedText === "string" && widget.matchedText.includes("charts_widget_v2"));
+  if (!isChartCandidate) return null;
+
+  let payload: unknown = null;
+  if (typeof widget.content === "string") {
+    payload = extractGenuiJsonPayload(widget.content);
+  } else if (widget.content && typeof widget.content === "object") {
+    payload = widget.content;
+  }
+  if (!payload && typeof widget.matchedText === "string") {
+    payload = extractGenuiJsonPayload(widget.matchedText);
+  }
+  if (!payload || typeof payload !== "object") return null;
+
+  const obj = payload as Record<string, unknown>;
+  const wrapper = obj.charts_widget_v2 && typeof obj.charts_widget_v2 === "object"
+    ? (obj.charts_widget_v2 as Record<string, unknown>)
+    : obj;
+  const content = wrapper.content && typeof wrapper.content === "object"
+    ? (wrapper.content as Record<string, unknown>)
+    : wrapper;
+
+  const rawData = Array.isArray(content.data) ? content.data.filter((d): d is Record<string, unknown> => Boolean(d && typeof d === "object")) : [];
+  const rawSeries = Array.isArray(content.series) ? content.series : [];
+  const xKey = typeof content.xKey === "string" ? content.xKey.trim() : "";
+  if (!xKey || rawData.length === 0 || rawSeries.length === 0) return null;
+
+  const series: ChartSeriesSpec[] = rawSeries
+    .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === "object" && typeof (s as Record<string, unknown>).dataKey === "string"))
+    .map((s) => ({
+      dataKey: String(s.dataKey),
+      label: typeof s.label === "string" && s.label.trim() ? s.label.trim() : String(s.dataKey),
+      ...(typeof s.color === "string" && s.color.trim() ? { color: s.color.trim() } : {}),
+      ...(typeof s.valuePrefix === "string" ? { valuePrefix: s.valuePrefix } : {}),
+      ...(typeof s.valueSuffix === "string" ? { valueSuffix: s.valueSuffix } : {})
+    }));
+  if (series.length === 0) return null;
+
+  const rawType = typeof content.chartType === "string" ? content.chartType.toLowerCase() : "line";
+  const chartType: ChartsWidgetV2Spec["chartType"] =
+    rawType === "bar" || rawType === "area" || rawType === "scatter" ? rawType : "line";
+
+  return {
+    chartType,
+    ...(typeof content.title === "string" && content.title.trim() ? { title: content.title.trim() } : {}),
+    ...(typeof content.subtitle === "string" && content.subtitle.trim() ? { subtitle: content.subtitle.trim() } : {}),
+    xKey,
+    ...(typeof content.xAxisLabel === "string" && content.xAxisLabel.trim() ? { xAxisLabel: content.xAxisLabel.trim() } : {}),
+    ...(typeof content.yAxisLabel === "string" && content.yAxisLabel.trim() ? { yAxisLabel: content.yAxisLabel.trim() } : {}),
+    ...(typeof content.xAxisScale === "string" ? { xAxisScale: content.xAxisScale } : {}),
+    ...(typeof content.yAxisMin === "number" && Number.isFinite(content.yAxisMin) ? { yAxisMin: content.yAxisMin } : {}),
+    ...(typeof content.yAxisMax === "number" && Number.isFinite(content.yAxisMax) ? { yAxisMax: content.yAxisMax } : {}),
+    series,
+    data: rawData
+  };
+}
+
+function formatChartNumber(value: number): string {
+  if (!Number.isFinite(value)) return "";
+  const abs = Math.abs(value);
+  if (abs === 0) return "0";
+  if (abs >= 1000) return String(Math.round(value * 10) / 10);
+  if (abs >= 10) return String(Math.round(value * 100) / 100);
+  return String(Math.round(value * 1000) / 1000);
+}
+
+function DilChartWidget({ spec }: { spec: ChartsWidgetV2Spec }) {
+  const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const gradPrefix = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+
+  const width = 640;
+  const height = spec.xAxisLabel ? 268 : 244;
+  const padLeft = 58;
+  const padRight = 22;
+  const padTop = 18;
+  const padBottom = spec.xAxisLabel ? 54 : 34;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
+
+  // Gather numeric Y range across all series
+  const yValues: number[] = [];
+  for (const row of spec.data) {
+    for (const s of spec.series) {
+      const v = Number(row[s.dataKey]);
+      if (Number.isFinite(v)) yValues.push(v);
+    }
+  }
+  const dataYMin = yValues.length ? Math.min(...yValues) : 0;
+  const dataYMax = yValues.length ? Math.max(...yValues) : 1;
+
+  let yMin = spec.yAxisMin ?? (spec.chartType === "bar" ? Math.min(0, dataYMin) : dataYMin);
+  let yMax = spec.yAxisMax ?? dataYMax;
+  if (yMin === yMax) {
+    const delta = Math.abs(yMin) > 0 ? Math.abs(yMin) * 0.2 : 1;
+    yMin -= delta;
+    yMax += delta;
+  } else if (spec.yAxisMin === undefined && spec.yAxisMax === undefined) {
+    const span = yMax - yMin;
+    if (spec.chartType !== "bar") yMin -= span * 0.08;
+    yMax += span * 0.08;
+  }
+
+  const yTickCount = 4;
+  const yTicks = Array.from({ length: yTickCount + 1 }, (_, i) => yMin + ((yMax - yMin) * i) / yTickCount);
+  const yToPx = (v: number) => padTop + plotH - ((v - yMin) / (yMax - yMin)) * plotH;
+
+  // Determine linear vs categorical X positions
+  const xNums = spec.data.map((row) => Number(row[spec.xKey]));
+  const useLinearX = spec.chartType !== "bar" && spec.xAxisScale === "linear" && xNums.every((n) => Number.isFinite(n));
+  const xMin = useLinearX ? Math.min(...xNums) : 0;
+  const xMax = useLinearX ? Math.max(...xNums) : Math.max(1, spec.data.length - 1);
+  const xToPx = (idx: number) => {
+    if (spec.data.length === 1) return padLeft + plotW / 2;
+    if (spec.chartType === "bar") {
+      const slot = plotW / spec.data.length;
+      return padLeft + slot * (idx + 0.5);
+    }
+    if (useLinearX && xMax > xMin) {
+      return padLeft + ((xNums[idx]! - xMin) / (xMax - xMin)) * plotW;
+    }
+    return padLeft + (idx / (spec.data.length - 1)) * plotW;
+  };
+
+  // Pick evenly spaced X tick indices to avoid crowding
+  const maxXTicks = 8;
+  const xTickStep = spec.data.length > maxXTicks ? Math.ceil(spec.data.length / maxXTicks) : 1;
+  const xTickIndices: number[] = [];
+  for (let i = 0; i < spec.data.length; i += xTickStep) xTickIndices.push(i);
+  if (spec.data.length > 1 && xTickIndices[xTickIndices.length - 1] !== spec.data.length - 1) {
+    xTickIndices.push(spec.data.length - 1);
+  }
+
+  const primarySuffix = spec.series.length === 1 ? (spec.series[0]?.valueSuffix || "") : "";
+  const primaryPrefix = spec.series.length === 1 ? (spec.series[0]?.valuePrefix || "") : "";
+  const activeRow = activeIndex !== null ? spec.data[activeIndex] : null;
+
+  const ariaLabel = spec.title || spec.xAxisLabel || spec.series.map((s) => s.label).join(" / ");
+
+  return (
+    <div className="dil-chart-card" onMouseLeave={() => setActiveIndex(null)}>
+      <div className="dil-chart-header">
+        <div className="dil-chart-title-wrap">
+          {spec.title && <div className="dil-chart-title">{spec.title}</div>}
+          <div className="dil-chart-legend" aria-label="图例">
+            {spec.series.map((s, sIdx) => {
+              const color = s.color || CHART_PALETTE[sIdx % CHART_PALETTE.length]!;
+              return (
+                <span key={s.dataKey} className="dil-chart-legend-item">
+                  <span className="dil-chart-legend-dot" style={{ background: color }} aria-hidden="true" />
+                  <span>{s.label}</span>
+                </span>
+              );
+            })}
+          </div>
+        </div>
+        {activeRow && (
+          <div className="dil-chart-readout" aria-live="polite">
+            <span className="dil-chart-readout-x">
+              {spec.xAxisLabel ? `${spec.xAxisLabel.replace(/\s*\([^)]*\)$/, "")} ` : ""}
+              {String(activeRow[spec.xKey] ?? "")}
+            </span>
+            {spec.series.map((s, sIdx) => {
+              const val = Number(activeRow[s.dataKey]);
+              if (!Number.isFinite(val)) return null;
+              const color = s.color || CHART_PALETTE[sIdx % CHART_PALETTE.length]!;
+              return (
+                <span key={s.dataKey} className="dil-chart-readout-val">
+                  <span className="dil-chart-legend-dot" style={{ background: color }} aria-hidden="true" />
+                  <span>{`${s.valuePrefix || ""}${formatChartNumber(val)}${s.valueSuffix || ""}`}</span>
+                </span>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <svg
+        className="dil-chart-svg"
+        viewBox={`0 0 ${width} ${height}`}
+        role="img"
+        aria-label={ariaLabel}
+      >
+        <defs>
+          {spec.series.map((s, sIdx) => {
+            const color = s.color || CHART_PALETTE[sIdx % CHART_PALETTE.length]!;
+            return (
+              <linearGradient key={s.dataKey} id={`${gradPrefix}-area-${sIdx}`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={color} stopOpacity="0.22" />
+                <stop offset="100%" stopColor={color} stopOpacity="0.02" />
+              </linearGradient>
+            );
+          })}
+        </defs>
+
+        {/* Horizontal gridlines & Y ticks */}
+        {yTicks.map((tick, idx) => {
+          const y = yToPx(tick);
+          return (
+            <g key={idx}>
+              <line
+                x1={padLeft}
+                x2={width - padRight}
+                y1={y}
+                y2={y}
+                className="dil-chart-grid-line"
+              />
+              <text
+                x={padLeft - 8}
+                y={y + 4}
+                textAnchor="end"
+                className="dil-chart-tick"
+              >
+                {`${primaryPrefix}${formatChartNumber(tick)}${primarySuffix}`}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* Baseline X axis */}
+        <line
+          x1={padLeft}
+          x2={width - padRight}
+          y1={padTop + plotH}
+          y2={padTop + plotH}
+          className="dil-chart-axis-line"
+        />
+
+        {/* Active vertical guide */}
+        {activeIndex !== null && (
+          <line
+            x1={xToPx(activeIndex)}
+            x2={xToPx(activeIndex)}
+            y1={padTop}
+            y2={padTop + plotH}
+            className="dil-chart-crosshair"
+          />
+        )}
+
+        {/* Series geometries */}
+        {spec.chartType === "bar" ? (
+          spec.data.map((row, idx) => {
+            const slotW = plotW / spec.data.length;
+            const groupW = Math.min(48, slotW * 0.68);
+            const barW = Math.max(4, (groupW - (spec.series.length - 1) * 3) / spec.series.length);
+            const baseZero = yToPx(Math.max(yMin, Math.min(yMax, 0)));
+            return (
+              <g key={idx}>
+                {spec.series.map((s, sIdx) => {
+                  const v = Number(row[s.dataKey]);
+                  if (!Number.isFinite(v)) return null;
+                  const yVal = yToPx(v);
+                  const barTop = Math.min(yVal, baseZero);
+                  const barH = Math.max(1, Math.abs(baseZero - yVal));
+                  const barX = xToPx(idx) - groupW / 2 + sIdx * (barW + 3);
+                  const color = s.color || CHART_PALETTE[sIdx % CHART_PALETTE.length]!;
+                  return (
+                    <rect
+                      key={s.dataKey}
+                      x={barX}
+                      y={barTop}
+                      width={barW}
+                      height={barH}
+                      rx={3}
+                      fill={color}
+                      opacity={activeIndex === null || activeIndex === idx ? 0.9 : 0.45}
+                    />
+                  );
+                })}
+              </g>
+            );
+          })
+        ) : (
+          spec.series.map((s, sIdx) => {
+            const color = s.color || CHART_PALETTE[sIdx % CHART_PALETTE.length]!;
+            const pts = spec.data
+              .map((row, idx) => {
+                const v = Number(row[s.dataKey]);
+                if (!Number.isFinite(v)) return null;
+                return { idx, x: xToPx(idx), y: yToPx(v), v };
+              })
+              .filter((p): p is { idx: number; x: number; y: number; v: number } => p !== null);
+
+            if (pts.length === 0) return null;
+            const linePath = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+            const areaPath = spec.chartType === "area" && pts.length > 1
+              ? `${linePath} L${pts[pts.length - 1]!.x.toFixed(1)},${(padTop + plotH).toFixed(1)} L${pts[0]!.x.toFixed(1)},${(padTop + plotH).toFixed(1)} Z`
+              : "";
+
+            return (
+              <g key={s.dataKey}>
+                {areaPath && <path d={areaPath} fill={`url(#${gradPrefix}-area-${sIdx})`} />}
+                {spec.chartType !== "scatter" && (
+                  <path
+                    d={linePath}
+                    fill="none"
+                    stroke={color}
+                    strokeWidth={2.25}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                )}
+                {pts.map((p) => {
+                  const isActive = activeIndex === p.idx;
+                  return (
+                    <circle
+                      key={p.idx}
+                      cx={p.x}
+                      cy={p.y}
+                      r={isActive ? 5 : (spec.chartType === "scatter" ? 4 : 3.2)}
+                      fill={isActive ? color : "var(--dil-card-bg, #ffffff)"}
+                      stroke={color}
+                      strokeWidth={2}
+                    />
+                  );
+                })}
+              </g>
+            );
+          })
+        )}
+
+        {/* X axis ticks */}
+        {xTickIndices.map((idx) => {
+          const x = xToPx(idx);
+          const rawVal = spec.data[idx]?.[spec.xKey];
+          const label = typeof rawVal === "number" ? formatChartNumber(rawVal) : String(rawVal ?? "");
+          return (
+            <text
+              key={idx}
+              x={x}
+              y={padTop + plotH + 18}
+              textAnchor="middle"
+              className="dil-chart-tick"
+            >
+              {label}
+            </text>
+          );
+        })}
+
+        {/* X axis title */}
+        {spec.xAxisLabel && (
+          <text
+            x={padLeft + plotW / 2}
+            y={height - 8}
+            textAnchor="middle"
+            className="dil-chart-axis-label"
+          >
+            {spec.xAxisLabel}
+          </text>
+        )}
+
+        {/* Interactive hover hit zones */}
+        {spec.data.map((_, idx) => {
+          const cx = xToPx(idx);
+          const prevX = idx > 0 ? xToPx(idx - 1) : padLeft;
+          const nextX = idx < spec.data.length - 1 ? xToPx(idx + 1) : width - padRight;
+          const left = idx === 0 ? padLeft : (prevX + cx) / 2;
+          const right = idx === spec.data.length - 1 ? width - padRight : (cx + nextX) / 2;
+          return (
+            <rect
+              key={idx}
+              x={left}
+              y={padTop}
+              width={Math.max(8, right - left)}
+              height={plotH}
+              fill="transparent"
+              style={{ cursor: "crosshair" }}
+              onMouseEnter={() => setActiveIndex(idx)}
+            />
+          );
+        })}
+      </svg>
+    </div>
+  );
+}
+
 function renderDilPrimitive(
   type: string,
   rawProps: Record<string, unknown> | null,
@@ -620,12 +1047,24 @@ function renderDilPrimitive(
       const invocationId = typeof props.invocationId === "string" ? props.invocationId : "";
       const widget = invocationId ? clientDefinedWidgets?.[invocationId] : undefined;
       if (!widget) return null;
+      const chartSpec = parseChartsWidgetV2(widget);
+      if (chartSpec) {
+        return <DilChartWidget key={key} spec={chartSpec} />;
+      }
       const isCodeBlock = widget.widgetType === "code_block" || widget.category === "code_block" || typeof widget.content === "string";
       if (isCodeBlock && typeof widget.content === "string") {
         return <DilCodeBlock key={key} code={widget.content} language={widget.language} />;
       }
       if (widget.matchedText) {
-        return <DilCodeBlock key={key} code={widget.matchedText} />;
+        const cleaned = stripGenuiControlMarkers(widget.matchedText).trim();
+        if (cleaned.startsWith("genui{") || widget.category === "visualization") {
+          return (
+            <div key={key} className="dil-chart-fallback">
+              <div className="dil-caption">暂不支持的内嵌组件（{widget.widgetType || widget.category || "genui"}）</div>
+            </div>
+          );
+        }
+        return <DilCodeBlock key={key} code={cleaned} />;
       }
       return null;
     }

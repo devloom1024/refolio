@@ -7,6 +7,7 @@ import {
   ImagePlus,
   Images,
   Info,
+  ListTree,
   Sigma,
   SlidersHorizontal,
   Sparkles,
@@ -26,8 +27,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@refolio/ui/components/
 import type { PageHeadingItem } from "../lib/page-outline";
 import {
   clampPaneWidth,
-  getPageTocMaxWidth,
-  PAGE_TOC_BODY_RESERVE,
   PAGE_TOC_PANE,
   usePaneContainerWidth,
   usePaneWidthPreference
@@ -51,6 +50,160 @@ type PageCanvasProps = {
   onOpenQuickInit: () => void;
   onTriggerImport: () => void;
 };
+
+type SourceHeadingLine = {
+  lineIndex: number;
+  level: number;
+  text: string;
+};
+
+type ScrollAnchor = {
+  sourceY: number;
+  previewY: number;
+};
+
+function extractSourceHeadingLines(rawMdx: string): SourceHeadingLine[] {
+  const lines = rawMdx.replace(/\r\n/g, "\n").split("\n");
+  const out: SourceHeadingLine[] = [];
+  let i = 0;
+
+  // Skip leading YAML frontmatter
+  if (lines[0]?.trim() === "---") {
+    i = 1;
+    while (i < lines.length && lines[i]?.trim() !== "---") i += 1;
+    i += 1;
+  }
+
+  let activeFence: string | null = null;
+  for (; i < lines.length; i += 1) {
+    const trimmed = lines[i]!.trim();
+    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]![0]!;
+      if (!activeFence) {
+        activeFence = marker;
+      } else if (activeFence === marker && trimmed.replace(new RegExp(`\\${marker}`, "g"), "") === "") {
+        activeFence = null;
+      }
+      continue;
+    }
+    if (activeFence) continue;
+
+    const headingMatch = /^(#{2,3})\s+(.+?)\s*#*$/.exec(trimmed);
+    if (headingMatch) {
+      out.push({
+        lineIndex: i,
+        level: headingMatch[1]!.length,
+        text: headingMatch[2]!.trim()
+      });
+    }
+  }
+  return out;
+}
+
+function estimateLineVisualUnits(line: string): number {
+  let units = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    const code = line.charCodeAt(i);
+    // CJK / full-width characters take ~1.7x monospace ASCII glyph width
+    units += code > 0x2e7f ? 1.7 : 1;
+  }
+  return units;
+}
+
+function computeSourceLineOffsets(rawMdx: string, textarea: HTMLTextAreaElement): number[] {
+  const lines = rawMdx.replace(/\r\n/g, "\n").split("\n");
+  const style = getComputedStyle(textarea);
+  const padLeft = parseFloat(style.paddingLeft) || 0;
+  const padRight = parseFloat(style.paddingRight) || 0;
+  const padTop = parseFloat(style.paddingTop) || 0;
+  const padBottom = parseFloat(style.paddingBottom) || 0;
+  const fontSize = parseFloat(style.fontSize) || 13.5;
+  const contentWidth = Math.max(120, textarea.clientWidth - padLeft - padRight);
+  const charsPerVisualLine = Math.max(12, contentWidth / (fontSize * 0.6));
+
+  const cumulative: number[] = new Array(lines.length + 1);
+  cumulative[0] = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const visualLines = Math.max(1, Math.ceil(estimateLineVisualUnits(lines[i]!) / charsPerVisualLine));
+    cumulative[i + 1] = cumulative[i]! + visualLines;
+  }
+  const totalVisual = Math.max(1, cumulative[lines.length]!);
+  const scrollableContentHeight = Math.max(1, textarea.scrollHeight - padTop - padBottom);
+  const pxPerVisualLine = scrollableContentHeight / totalVisual;
+
+  return lines.map((_, idx) => padTop + cumulative[idx]! * pxPerVisualLine);
+}
+
+function escapeCssId(value: string): string {
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+    return CSS.escape(value);
+  }
+  return value.replace(/["\\]/g, "\\$&");
+}
+
+function buildScrollAnchors(
+  rawMdx: string,
+  textarea: HTMLTextAreaElement,
+  previewEl: HTMLDivElement,
+  sourceHeadings: SourceHeadingLine[],
+  renderedHeadings: PageHeadingItem[]
+): ScrollAnchor[] {
+  const sourceMax = Math.max(0, textarea.scrollHeight - textarea.clientHeight);
+  const previewMax = Math.max(0, previewEl.scrollHeight - previewEl.clientHeight);
+  const anchors: ScrollAnchor[] = [{ sourceY: 0, previewY: 0 }];
+
+  if (sourceMax > 0 && previewMax > 0 && sourceHeadings.length > 0 && renderedHeadings.length > 0) {
+    const lineOffsets = computeSourceLineOffsets(rawMdx, textarea);
+    const previewRectTop = previewEl.getBoundingClientRect().top;
+    const count = Math.min(sourceHeadings.length, renderedHeadings.length);
+
+    for (let i = 0; i < count; i += 1) {
+      const src = sourceHeadings[i]!;
+      const rend = renderedHeadings[i]!;
+      const targetEl = previewEl.querySelector<HTMLElement>(`#${escapeCssId(rend.id)}`);
+      if (!targetEl) continue;
+
+      const sourceY = Math.min(sourceMax, Math.max(0, (lineOffsets[src.lineIndex] ?? 0) - 16));
+      const previewY = Math.min(
+        previewMax,
+        Math.max(0, targetEl.getBoundingClientRect().top - previewRectTop + previewEl.scrollTop - 20)
+      );
+
+      const prev = anchors[anchors.length - 1]!;
+      if (sourceY > prev.sourceY + 2 && previewY > prev.previewY + 2) {
+        anchors.push({ sourceY, previewY });
+      }
+    }
+  }
+
+  const last = anchors[anchors.length - 1]!;
+  if (sourceMax > last.sourceY || previewMax > last.previewY) {
+    anchors.push({ sourceY: sourceMax, previewY: previewMax });
+  }
+  return anchors;
+}
+
+function interpolateScroll(value: number, anchors: ScrollAnchor[], from: "sourceY" | "previewY"): number {
+  const to = from === "sourceY" ? "previewY" : "sourceY";
+  if (anchors.length < 2) return 0;
+  const first = anchors[0]!;
+  const last = anchors[anchors.length - 1]!;
+  if (value <= first[from]) return first[to];
+  if (value >= last[from]) return last[to];
+
+  for (let i = 0; i < anchors.length - 1; i += 1) {
+    const a = anchors[i]!;
+    const b = anchors[i + 1]!;
+    if (value >= a[from] && value <= b[from]) {
+      const span = b[from] - a[from];
+      if (span <= 0) return a[to];
+      const ratio = (value - a[from]) / span;
+      return a[to] + ratio * (b[to] - a[to]);
+    }
+  }
+  return last[to];
+}
 
 function LiveMdxPreview({
   html,
@@ -149,10 +302,22 @@ export function PageCanvas({
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [tocOpen, setTocOpen] = useState(true);
+  const syncLockRef = useRef<{ owner: "editor" | "preview" | "toc" | null; until: number }>({
+    owner: null,
+    until: 0
+  });
+  const syncRafRef = useRef(0);
 
   useEffect(() => {
     setEditingTitle(false);
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    if (textareaRef.current) textareaRef.current.scrollTop = 0;
   }, [activePage?.slug]);
+
+  useEffect(() => () => {
+    if (syncRafRef.current) cancelAnimationFrame(syncRafRef.current);
+  }, []);
 
   const rendered = useMemo(() => {
     if (!activePage) return null;
@@ -176,9 +341,59 @@ export function PageCanvas({
     }));
   }, [rendered]);
 
-  const showOutline = mode === "preview" && pageHeadings.length >= 2 && canvasWidth >= PAGE_TOC_BODY_RESERVE + PAGE_TOC_PANE.min;
-  const tocMax = getPageTocMaxWidth(canvasWidth);
+  const sourceHeadings = useMemo(
+    () => (activePage ? extractSourceHeadingLines(activePage.rawMdx) : []),
+    [activePage?.rawMdx]
+  );
+
+  const hasOutline = pageHeadings.length >= 2;
+  const minCanvasForToc = mode === "split" ? 880 : 720;
+  const canShowOutline = hasOutline && (canvasWidth === 0 || canvasWidth >= minCanvasForToc);
+  const showOutline = tocOpen && canShowOutline;
+  const tocBodyReserve = mode === "split" ? 680 : 520;
+  const tocMax = canvasWidth
+    ? Math.max(PAGE_TOC_PANE.min, Math.min(PAGE_TOC_PANE.max, canvasWidth - tocBodyReserve))
+    : PAGE_TOC_PANE.max;
   const tocWidth = clampPaneWidth(tocPreference.preview ?? tocPreference.preferred ?? PAGE_TOC_PANE.initial, PAGE_TOC_PANE.min, tocMax);
+
+  const syncScrollFrom = useCallback((origin: "editor" | "preview") => {
+    if (mode !== "split" || !activePage) return;
+    const ta = textareaRef.current;
+    const preview = scrollRef.current;
+    if (!ta || !preview) return;
+
+    const now = performance.now();
+    const lock = syncLockRef.current;
+    if (lock.owner && lock.owner !== origin && now < lock.until) {
+      return;
+    }
+
+    syncLockRef.current = { owner: origin, until: now + 140 };
+    if (syncRafRef.current) cancelAnimationFrame(syncRafRef.current);
+    syncRafRef.current = requestAnimationFrame(() => {
+      syncRafRef.current = 0;
+      const anchors = buildScrollAnchors(activePage.rawMdx, ta, preview, sourceHeadings, pageHeadings);
+      if (origin === "preview") {
+        ta.scrollTop = interpolateScroll(preview.scrollTop, anchors, "previewY");
+      } else {
+        preview.scrollTop = interpolateScroll(ta.scrollTop, anchors, "sourceY");
+      }
+    });
+  }, [activePage, mode, pageHeadings, sourceHeadings]);
+
+  const handleTocJump = useCallback((item: PageHeadingItem) => {
+    if (!activePage) return;
+    const ta = textareaRef.current;
+    if (!ta) return;
+    const idx = pageHeadings.findIndex((h) => h.id === item.id);
+    const srcHeading = idx >= 0 ? sourceHeadings[idx] : undefined;
+    if (!srcHeading) return;
+    const offsets = computeSourceLineOffsets(activePage.rawMdx, ta);
+    const targetY = Math.max(0, (offsets[srcHeading.lineIndex] ?? 0) - 16);
+    // Lock scroll sync briefly so smooth preview scrolling doesn't jitter the editor pane
+    syncLockRef.current = { owner: "toc", until: performance.now() + 550 };
+    ta.scrollTop = targetY;
+  }, [activePage, pageHeadings, sourceHeadings]);
 
   const insertSnippet = useCallback((snippet: string) => {
     if (!activePage) return;
@@ -238,7 +453,29 @@ export function PageCanvas({
       <div className="flex min-h-0 flex-1 flex-col bg-background">
         {toolbar && (
           <div className="flex h-11 shrink-0 items-center justify-end border-b border-(--studio-chrome-border) px-4">
-            {toolbar}
+            <div className="flex shrink-0 items-center gap-1.5">
+          {hasOutline && (
+            <Tooltip>
+              <TooltipTrigger render={
+                <Button
+                  type="button"
+                  variant={showOutline ? "secondary" : "ghost"}
+                  size="icon-sm"
+                  aria-label={showOutline ? "隐藏本页目录" : "显示本页目录"}
+                  aria-pressed={showOutline}
+                  disabled={!canShowOutline}
+                  onClick={() => setTocOpen((v) => !v)}
+                />
+              }>
+                <ListTree className="size-3.5" aria-hidden="true" />
+              </TooltipTrigger>
+              <TooltipContent side="bottom">
+                {canShowOutline ? (showOutline ? "隐藏本页目录" : "显示本页目录") : "窗口较窄，拉宽后可显示本页目录"}
+              </TooltipContent>
+            </Tooltip>
+          )}
+          {toolbar}
+        </div>
           </div>
         )}
         <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
@@ -387,7 +624,29 @@ export function PageCanvas({
           )}
         </div>
 
-        {toolbar}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {hasOutline && (
+            <Tooltip>
+              <TooltipTrigger render={
+                <Button
+                  type="button"
+                  variant={showOutline ? "secondary" : "ghost"}
+                  size="icon-sm"
+                  aria-label={showOutline ? "隐藏本页目录" : "显示本页目录"}
+                  aria-pressed={showOutline}
+                  disabled={!canShowOutline}
+                  onClick={() => setTocOpen((v) => !v)}
+                />
+              }>
+                <ListTree className="size-3.5" aria-hidden="true" />
+              </TooltipTrigger>
+              <TooltipContent side="bottom">
+                {canShowOutline ? (showOutline ? "隐藏本页目录" : "显示本页目录") : "窗口较窄，拉宽后可显示本页目录"}
+              </TooltipContent>
+            </Tooltip>
+          )}
+          {toolbar}
+        </div>
       </header>
 
       {/* Subtle Quick Insert Bar (in Source / Split modes) */}
@@ -457,6 +716,7 @@ export function PageCanvas({
               ref={textareaRef}
               value={activePage.rawMdx}
               onChange={(e) => onUpdatePageMdx(activePage.slug, e.target.value)}
+              onScroll={() => syncScrollFrom("editor")}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -483,6 +743,7 @@ export function PageCanvas({
         {mode !== "source" && (
           <div
             ref={scrollRef}
+            onScroll={() => syncScrollFrom("preview")}
             className="studio-scroll-region min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-6 sm:px-7"
           >
             <article className="mx-auto max-w-(--studio-reading-width)">
@@ -498,10 +759,13 @@ export function PageCanvas({
           </div>
         )}
 
-        {showOutline && (
+        {canShowOutline && (
           <PageOutline
+            open={showOutline}
             headings={pageHeadings}
             scrollContainerRef={scrollRef}
+            width={tocWidth}
+            onJumpToHeading={handleTocJump}
             divider={tocMax > PAGE_TOC_PANE.min ? {
               width: tocWidth,
               min: PAGE_TOC_PANE.min,

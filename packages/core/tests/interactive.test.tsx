@@ -933,4 +933,55 @@ DIL.render(__dil.jsx(()=>{
     expect(md).not.toBeNull();
     expect(md!.markdown).toContain("```recharts-json");
   });
+
+  it("将 __chatgptClientDefinedWidget 的 charts_widget_v2 渲染为 SVG 图表而非原始 genui 代码块", async () => {
+    const chartDil: InteractiveData = {
+      kind: "dil",
+      constants: { "0": "chart-inv-1" },
+      code: `DIL.render(__dil.jsx(() => {
+        const c = DIL.useConstants();
+        return __dil.jsx("__chatgptClientDefinedWidget", { invocationId: c["0"] });
+      }));`,
+      clientDefinedWidgets: {
+        "chart-inv-1": {
+          category: "visualization",
+          language: "recharts-json",
+          widgetType: "charts_widget_v2",
+          matchedText: `\uE200genui\uE202${JSON.stringify({
+            charts_widget_v2: {
+              content: {
+                chartType: "line",
+                xKey: "battery",
+                xAxisLabel: "电池电压 (V)",
+                xAxisScale: "linear",
+                series: [{ dataKey: "adc", label: "分压输出电压", valueSuffix: " V" }],
+                data: [
+                  { battery: 3, adc: 1.5 },
+                  { battery: 3.6, adc: 1.8 },
+                  { battery: 4.2, adc: 2.1 }
+                ]
+              }
+            }
+          })}\uE201`
+        }
+      }
+    };
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(<DilRenderer interactive={chartDil} />);
+      });
+      expect(container.querySelector(".dil-chart-card")).not.toBeNull();
+      expect(container.querySelector("svg.dil-chart-svg")).not.toBeNull();
+      expect(container.querySelector(".dil-code-widget")).toBeNull();
+      expect(container.textContent).toContain("分压输出电压");
+      expect(container.textContent).toContain("电池电压 (V)");
+      expect(container.textContent).not.toContain("charts_widget_v2");
+      expect(container.querySelectorAll("svg.dil-chart-svg circle").length).toBe(3);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
 });

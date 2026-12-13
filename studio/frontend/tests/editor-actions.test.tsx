@@ -120,8 +120,19 @@ describe("Workspace MDX EditorView", () => {
       const textarea = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="MDX 源码编辑器"]');
       expect(textarea).not.toBeNull();
       expect(container.querySelector(".studio-mdx-preview")).not.toBeNull();
+      expect(container.querySelector('aside[aria-label="本页目录"]')).not.toBeNull();
       expect(container.textContent).toContain("数学公式");
       expect(container.textContent).toContain("attn.ts · ts");
+
+      // Toggle PageOutline TOC off and back on (animated dock pane stays mounted with aria-hidden)
+      const tocToggleBtn = container.querySelector<HTMLButtonElement>('button[aria-label="隐藏本页目录"]');
+      expect(tocToggleBtn).not.toBeNull();
+      await act(async () => tocToggleBtn!.click());
+      expect(container.querySelector('aside[aria-label="本页目录"]')?.getAttribute("aria-hidden")).toBe("true");
+      const tocShowBtn = container.querySelector<HTMLButtonElement>('button[aria-label="显示本页目录"]');
+      expect(tocShowBtn).not.toBeNull();
+      await act(async () => tocShowBtn!.click());
+      expect(container.querySelector('aside[aria-label="本页目录"]')?.getAttribute("aria-hidden")).toBeNull();
 
       // Quick insert Callout button appends <Callout> and renders it live in preview
       const calloutBtn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes("提示块"));

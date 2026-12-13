@@ -139,6 +139,23 @@ export const DIL_CONTENT_CSS = `${KATEX_INLINE_CSS}
 .dil-table th { font-weight: 600; font-size: 14px; color: var(--dil-title); border-bottom-color: var(--dil-border); }
 .dil-table th .dil-text, .dil-table td .dil-text { margin: 0; }
 .dil-svg { display: block; max-width: 100%; height: auto; color: var(--dil-text); }
+.dil-chart-card { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border: 1px solid var(--dil-border); border-radius: 14px; background: var(--dil-card-bg); min-width: 0; }
+.dil-chart-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; min-height: 22px; }
+.dil-chart-title-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; }
+.dil-chart-title { font-size: 13.5px; font-weight: 600; color: var(--dil-title); }
+.dil-chart-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 12px; color: var(--dil-muted); }
+.dil-chart-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.dil-chart-legend-dot { width: 8px; height: 8px; border-radius: 9999px; flex-shrink: 0; }
+.dil-chart-readout { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 2px 9px; border-radius: 9999px; background: var(--dil-surface); border: 1px solid var(--dil-border); font-size: 12px; font-variant-numeric: tabular-nums; color: var(--dil-text); }
+.dil-chart-readout-x { color: var(--dil-muted); }
+.dil-chart-readout-val { display: inline-flex; align-items: center; gap: 4px; font-weight: 500; }
+.dil-chart-svg { display: block; width: 100%; height: auto; overflow: visible; }
+.dil-chart-grid-line { stroke: var(--dil-border); stroke-dasharray: 3 3; stroke-width: 1; }
+.dil-chart-axis-line { stroke: var(--dil-border-strong); stroke-width: 1; }
+.dil-chart-crosshair { stroke: var(--dil-border-strong); stroke-dasharray: 2 2; stroke-width: 1; }
+.dil-chart-tick { fill: var(--dil-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.dil-chart-axis-label { fill: var(--dil-muted); font-size: 12px; font-weight: 500; }
+.dil-chart-fallback { padding: 12px 14px; border: 1px dashed var(--dil-border-strong); border-radius: 12px; background: var(--dil-surface); }
 .dil-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 14px; border-radius: 9999px; font-size: 13px; font-weight: 500; cursor: pointer; transition: background 0.15s, border-color 0.15s, opacity 0.15s; border: 1px solid var(--dil-primary-bg); background: var(--dil-primary-bg); color: var(--dil-primary-fg); max-width: 100%; }
 .dil-button:hover { opacity: 0.88; }
 .dil-button:disabled { opacity: 0.4; cursor: not-allowed; }

@@ -13,9 +13,12 @@ type PageOutlineDivider = {
 };
 
 type PageOutlineProps = {
+  open?: boolean;
   headings: PageHeadingItem[];
   scrollContainerRef: RefObject<HTMLElement | null>;
+  width?: number;
   divider?: PageOutlineDivider;
+  onJumpToHeading?: (item: PageHeadingItem) => void;
 };
 
 function escapeAttrValue(value: string): string {
@@ -35,7 +38,7 @@ function findHeadingTarget(container: HTMLElement, item: PageHeadingItem): HTMLE
   return headingEls[item.headingIndexInBlock] || blockEl;
 }
 
-export function PageOutline({ headings, scrollContainerRef, divider }: PageOutlineProps) {
+export function PageOutline({ open = true, headings, scrollContainerRef, width, divider, onJumpToHeading }: PageOutlineProps) {
   const tocId = useId();
   const [activeId, setActiveId] = useState<string | undefined>(() => headings[0]?.id);
   const navRef = useRef<HTMLElement>(null);
@@ -119,8 +122,12 @@ export function PageOutline({ headings, scrollContainerRef, divider }: PageOutli
   }, [activeId]);
 
   const jumpTo = (item: PageHeadingItem) => {
+    onJumpToHeading?.(item);
     const container = scrollContainerRef.current;
-    if (!container) return;
+    if (!container) {
+      setActiveId(item.id);
+      return;
+    }
     const target = findHeadingTarget(container, item);
     if (!target) return;
 
@@ -150,13 +157,63 @@ export function PageOutline({ headings, scrollContainerRef, divider }: PageOutli
 
   if (headings.length === 0) return null;
 
+  const resolvedWidth = width ?? divider?.width ?? 216;
+
   return (
-    <aside
-      id={tocId}
-      aria-label="本页目录"
-      className="studio-canvas-outline relative min-h-0 min-w-0 border-s border-transparent bg-background ps-2.5 pe-4 pt-6 pb-8 transition-colors"
+    <div
+      data-side="right"
+      data-open={open ? "true" : "false"}
+      style={{ width: open ? `${resolvedWidth}px` : 0 }}
+      className="studio-dock-pane"
     >
-      {divider && divider.max > divider.min && (
+      <div className="studio-dock-pane-clip">
+        <aside
+          id={tocId}
+          aria-label="本页目录"
+          aria-hidden={!open || undefined}
+          inert={!open}
+          style={{ width: `${resolvedWidth}px` }}
+          className="studio-dock-pane-inner relative flex min-h-0 flex-col border-s border-transparent bg-background ps-2.5 pe-4 pt-6 pb-8 transition-colors"
+        >
+          <div className="flex max-h-full flex-col">
+            <div className="mb-2.5 ps-3 text-[11px] font-medium tracking-wide text-muted-foreground/80">
+              本页目录
+            </div>
+            <nav
+              ref={navRef}
+              aria-label="本页目录导航"
+              className="studio-scroll-region min-h-0 flex-1 overflow-y-auto border-s border-(--studio-chrome-border)"
+            >
+              <ul className="flex flex-col gap-0.5 py-0.5">
+                {headings.map((item) => {
+                  const isActive = item.id === activeId;
+                  return (
+                    <li key={item.id}>
+                      <button
+                        type="button"
+                        data-toc-id={item.id}
+                        aria-current={isActive ? "location" : undefined}
+                        title={item.text}
+                        onClick={() => jumpTo(item)}
+                        className={cn(
+                          "block w-full cursor-pointer border-s-2 -ms-px py-1 pe-2 text-left text-[12px] leading-5 transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                          item.depth === 0 ? "ps-3" : item.depth === 1 ? "ps-5.5" : "ps-8",
+                          isActive
+                            ? "border-foreground font-medium text-foreground"
+                            : "border-transparent text-muted-foreground hover:border-border hover:text-foreground"
+                        )}
+                      >
+                        <span className="line-clamp-2">{item.text}</span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </nav>
+          </div>
+        </aside>
+      </div>
+      {open && divider && divider.max > divider.min && (
         <StudioPaneDivider
           paneId={tocId}
           label="调整本页目录宽度"
@@ -168,42 +225,6 @@ export function PageOutline({ headings, scrollContainerRef, divider }: PageOutli
           onSave={divider.onSave}
         />
       )}
-      <div className="flex max-h-full flex-col">
-        <div className="mb-2.5 ps-3 text-[11px] font-medium tracking-wide text-muted-foreground/80">
-          本页目录
-        </div>
-        <nav
-          ref={navRef}
-          aria-label="本页目录导航"
-          className="studio-scroll-region min-h-0 flex-1 overflow-y-auto border-s border-(--studio-chrome-border)"
-        >
-          <ul className="flex flex-col gap-0.5 py-0.5">
-            {headings.map((item) => {
-              const isActive = item.id === activeId;
-              return (
-                <li key={item.id}>
-                  <button
-                    type="button"
-                    data-toc-id={item.id}
-                    aria-current={isActive ? "location" : undefined}
-                    title={item.text}
-                    onClick={() => jumpTo(item)}
-                    className={cn(
-                      "block w-full cursor-pointer border-s-2 -ms-px py-1 pe-2 text-left text-[12px] leading-5 transition-colors focus-visible:outline-2 focus-visible:outline-ring",
-                      item.depth === 0 ? "ps-3" : item.depth === 1 ? "ps-5.5" : "ps-8",
-                      isActive
-                        ? "border-foreground font-medium text-foreground"
-                        : "border-transparent text-muted-foreground hover:border-border hover:text-foreground"
-                    )}
-                  >
-                    <span className="line-clamp-2">{item.text}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </nav>
-      </div>
-    </aside>
+    </div>
   );
 }

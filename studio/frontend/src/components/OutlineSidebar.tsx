@@ -1,9 +1,8 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
   ChevronLeft,
-  ChevronRight,
   Download,
   FileText,
   Folder,
@@ -17,6 +16,7 @@ import {
 } from "lucide-react";
 import type { StudioMdxProject } from "../lib/workspace-project";
 import { Button } from "@refolio/ui/components/button";
+import { Collapsible, CollapsibleContent } from "@refolio/ui/components/collapsible";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -85,6 +85,11 @@ export function OutlineSidebar({
   const [pageDraft, setPageDraft] = useState("");
   const [dragPageId, setDragPageId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ sectionId: string; index?: number } | null>(null);
+  const lastOpenWidthRef = useRef(width > 0 ? width : 256);
+  if (open && width > 0) {
+    lastOpenWidthRef.current = width;
+  }
+  const expandedWidth = open && width > 0 ? width : lastOpenWidthRef.current;
 
   const commitSection = (sectionId: string) => {
     if (sectionDraft.trim()) onRenameSection(sectionId, sectionDraft.trim());
@@ -98,10 +103,15 @@ export function OutlineSidebar({
 
   return (
     <div
-      style={{ width: open ? width : 0 }}
-      className="relative z-1 h-full max-w-[40%] shrink-0"
+      data-side="left"
+      data-open={open ? "true" : "false"}
+      style={{ width: open ? expandedWidth : 0 }}
+      className="studio-dock-pane z-1 max-w-[40%]"
     >
-      <div className={cn("absolute top-1.5 z-10", open ? "left-full -translate-x-1/2" : "left-2")}>
+      <div className={cn(
+        "absolute top-1.5 z-10 transition-[left,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+        open ? "left-full -translate-x-1/2" : "left-2 translate-x-0"
+      )}>
         <Tooltip>
           <TooltipTrigger render={
             <Button
@@ -115,7 +125,10 @@ export function OutlineSidebar({
             />
           }>
             <span className="pointer-events-none flex size-5.5 items-center justify-center rounded-full border border-(--studio-chrome-border) bg-background shadow-xs group-hover/button:bg-muted">
-              {open ? <ChevronLeft aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+              <ChevronLeft
+                className={cn("transition-transform duration-200 motion-reduce:transition-none", !open && "rotate-180")}
+                aria-hidden="true"
+              />
             </span>
           </TooltipTrigger>
           <TooltipContent side="bottom">
@@ -125,12 +138,15 @@ export function OutlineSidebar({
         </Tooltip>
       </div>
 
-      <aside
-        id={outlineId}
-        hidden={!open}
-        aria-label="项目目录大纲"
-        className={cn("relative h-full flex-col border-r border-(--studio-chrome-border) bg-background text-sidebar-foreground", open && "flex")}
-      >
+      <div className="studio-dock-pane-clip">
+        <aside
+          id={outlineId}
+          aria-label="项目目录大纲"
+          aria-hidden={!open || undefined}
+          inert={!open}
+          style={{ width: `${expandedWidth}px` }}
+          className="studio-dock-pane-inner relative flex flex-col border-r border-(--studio-chrome-border) bg-background text-sidebar-foreground"
+        >
         {/* Clean Outline Header */}
         <div className="studio-scroll-header flex h-11 shrink-0 items-center justify-between gap-2 border-b border-(--studio-chrome-border) px-4">
           <span className="shrink-0 text-xs font-semibold text-foreground">目录</span>
@@ -338,8 +354,12 @@ export function OutlineSidebar({
                     )}
                   </div>
 
-                  {!section.collapsed && (
-                    <div className="mt-0.5 flex flex-col gap-0.5">
+                  <Collapsible
+                    open={!section.collapsed}
+                    onOpenChange={() => onToggleSectionCollapsed(section.id)}
+                  >
+                    <CollapsibleContent className="studio-collapsible-panel">
+                      <div className="mt-0.5 flex flex-col gap-0.5">
                       {section.pages.length === 0 ? (
                         <button
                           type="button"
@@ -488,25 +508,27 @@ export function OutlineSidebar({
                           );
                         })
                       )}
-                    </div>
-                  )}
+                      </div>
+                    </CollapsibleContent>
+                  </Collapsible>
                 </div>
               );
             })
           )}
         </div>
+        </aside>
+      </div>
 
-        {open && divider && (
-          <StudioPaneDivider
-            {...divider}
-            paneId={outlineId}
-            label="调整目录栏宽度"
-            edge="end"
-            width={width}
-            className="[--studio-pane-divider-offset:2.75rem]"
-          />
-        )}
-      </aside>
+      {open && divider && (
+        <StudioPaneDivider
+          {...divider}
+          paneId={outlineId}
+          label="调整目录栏宽度"
+          edge="end"
+          width={expandedWidth}
+          className="[--studio-pane-divider-offset:2.75rem]"
+        />
+      )}
     </div>
   );
 }

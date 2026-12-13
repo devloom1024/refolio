@@ -1,7 +1,6 @@
 import { useMemo, useState } from "react";
 import {
   ArrowUpRight,
-  ChevronDown,
   ChevronRight,
   FilePlus2,
   Library,
@@ -13,8 +12,10 @@ import {
 import type { SourceConversation } from "@core/contracts";
 import { extractMessageTitle } from "@core/bundle";
 import { Button } from "@refolio/ui/components/button";
+import { Collapsible, CollapsibleContent } from "@refolio/ui/components/collapsible";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@refolio/ui/components/dropdown-menu";
 import { Input } from "@refolio/ui/components/input";
+import { cn } from "../lib/utils";
 
 type SourceInsertDrawerProps = {
   sources: SourceConversation[];
@@ -123,7 +124,10 @@ export function SourceInsertDrawer({
                   >
                     <div className="flex items-center gap-1.5">
                       <span className="shrink-0 text-muted-foreground">
-                        {expanded ? <ChevronDown className="size-3.5" aria-hidden="true" /> : <ChevronRight className="size-3.5" aria-hidden="true" />}
+                        <ChevronRight
+                          className={cn("size-3.5 transition-transform duration-180 motion-reduce:transition-none", expanded && "rotate-90")}
+                          aria-hidden="true"
+                        />
                       </span>
                       <span className="truncate text-xs font-medium text-foreground">
                         {src.document.title || src.id}
@@ -147,8 +151,9 @@ export function SourceInsertDrawer({
                   </div>
                 </div>
 
-                {expanded && (
-                  <div className="space-y-1.5 border-t border-border/70 p-2">
+                <Collapsible open={expanded} onOpenChange={() => toggleExpand(src.id)}>
+                  <CollapsibleContent className="studio-collapsible-panel">
+                    <div className="space-y-1.5 border-t border-border/70 p-2">
                     {src.document.messages.map((msg) => {
                       const title = extractMessageTitle(msg).slice(0, 64);
 
@@ -191,8 +196,9 @@ export function SourceInsertDrawer({
                         </div>
                       );
                     })}
-                  </div>
-                )}
+                    </div>
+                  </CollapsibleContent>
+                </Collapsible>
               </div>
             );
           })

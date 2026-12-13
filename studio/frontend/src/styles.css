@@ -65,7 +65,8 @@
 
 /* Closing overlays never block pointer interaction during exit transition */
 [data-slot="alert-dialog-overlay"][data-closed],
-[data-slot="dialog-overlay"][data-closed] {
+[data-slot="dialog-overlay"][data-closed],
+[data-slot="sheet-overlay"][data-closed] {
   pointer-events: none;
 }
 
@@ -75,9 +76,14 @@
   [data-slot="alert-dialog-content"],
   [data-slot="dialog-overlay"],
   [data-slot="dialog-content"],
+  [data-slot="sheet-overlay"],
+  [data-slot="sheet-content"],
   [data-slot="dropdown-menu-content"],
   [data-slot="popover-content"],
-  [data-slot="tooltip-content"] {
+  [data-slot="tooltip-content"],
+  .studio-dock-pane,
+  .studio-dock-pane-inner,
+  .studio-collapsible-panel {
     --tw-duration: 10ms !important;
     animation-duration: 10ms !important;
     transition-duration: 10ms !important;
@@ -249,6 +255,61 @@
   box-shadow: -8px 0 24px color-mix(in srgb, var(--foreground) 8%, transparent);
 }
 
+/* Smooth docked sidebar / TOC / drawer transitions (zero lag while resizing divider) */
+.studio-dock-pane {
+  position: relative;
+  height: 100%;
+  flex-shrink: 0;
+  transition: width 210ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.studio-dock-pane-clip {
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+}
+
+.studio-dock-pane-inner {
+  height: 100%;
+  transition:
+    transform 210ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 160ms ease;
+}
+
+.studio-dock-pane[data-side="left"][data-open="false"] .studio-dock-pane-inner {
+  transform: translateX(-12px);
+  opacity: 0;
+}
+
+.studio-dock-pane[data-side="right"][data-open="false"] .studio-dock-pane-inner {
+  transform: translateX(12px);
+  opacity: 0;
+}
+
+.studio-dock-pane:has(.studio-pane-divider[data-dragging]),
+.studio-dock-pane:has(.studio-pane-divider[data-dragging]) .studio-dock-pane-inner {
+  transition: none;
+}
+
+/* Base UI Collapsible panel height transition */
+.studio-collapsible-panel {
+  overflow: hidden;
+  height: var(--collapsible-panel-height);
+  transition:
+    height 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 150ms ease;
+}
+
+.studio-collapsible-panel[data-starting-style],
+.studio-collapsible-panel[data-ending-style] {
+  height: 0;
+  opacity: 0;
+}
+
+.studio-collapsible-panel[hidden]:not([hidden="until-found"]) {
+  display: none;
+}
+
 .studio-pane-divider {
   --studio-pane-divider-half-hit-width: 6px;
   /* Absolute insets start at the padding edge, half a pixel inside the border's center. */
@@ -272,11 +333,13 @@
 }
 
 /* Tint the pane border itself so the divider never shifts or changes thickness. */
-:has(> .studio-pane-divider:is(:hover, [data-dragging])) {
+:has(> .studio-pane-divider:is(:hover, [data-dragging])),
+.studio-dock-pane:has(> .studio-pane-divider:is(:hover, [data-dragging])) .studio-dock-pane-inner {
   border-color: color-mix(in srgb, var(--studio-chrome-border), var(--foreground) 8%);
 }
 
-:has(> .studio-pane-divider:focus-visible:not([data-dragging])) {
+:has(> .studio-pane-divider:focus-visible:not([data-dragging])),
+.studio-dock-pane:has(> .studio-pane-divider:focus-visible:not([data-dragging])) .studio-dock-pane-inner {
   border-color: var(--muted-foreground);
 }
 

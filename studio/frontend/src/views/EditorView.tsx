@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { SourceConversation } from "@core/contracts";
+import { Sheet, SheetContent, SheetTitle } from "@refolio/ui/components/sheet";
 import { EditorToolbar, type EditorCanvasMode } from "../components/EditorToolbar";
 import { OutlineSidebar } from "../components/OutlineSidebar";
 import { PageCanvas } from "../components/PageCanvas";
@@ -88,7 +89,9 @@ export function EditorView({
   const { ref: workspaceRef, width: workspaceWidth } = usePaneContainerWidth();
   const outlinePreference = usePaneWidthPreference(OUTLINE_PANE);
   const panelPreference = usePaneWidthPreference(EDITOR_PANEL);
-  const panelDocked = rightPanelMode !== "closed" && workspaceWidth >= EDITOR_DOCK_MIN_WIDTH;
+  const rightPanelOpen = rightPanelMode !== "closed";
+  const canDockPanel = workspaceWidth === 0 || workspaceWidth >= EDITOR_DOCK_MIN_WIDTH;
+  const panelDocked = rightPanelOpen && canDockPanel;
   const layoutKey = `${workspaceWidth}:${outlineOpen}:${panelDocked}`;
 
   const [adjustedWidths, setAdjustedWidths] = useState<{ key: string; outline: number; panel: number } | null>(null);
@@ -105,6 +108,11 @@ export function EditorView({
   );
   const outlineWidth = clampPaneWidth(outlinePreference.preview ?? layout.outlineWidth, layout.outlineMin, layout.outlineMax);
   const panelWidth = clampPaneWidth(panelPreference.preview ?? layout.panelWidth, EDITOR_PANEL.min, layout.panelMax);
+  const lastPanelWidthRef = useRef(EDITOR_PANEL.initial);
+  if (panelDocked && panelWidth > 0) {
+    lastPanelWidthRef.current = panelWidth;
+  }
+  const expandedPanelWidth = panelDocked && panelWidth > 0 ? panelWidth : lastPanelWidthRef.current;
 
   function saveOutlineWidth(width: number | null) {
     setAdjustedWidths({
@@ -205,42 +213,78 @@ export function EditorView({
           onTriggerImport={onTriggerImport}
         />
 
-        {rightPanelMode !== "closed" && (
+        {canDockPanel ? (
           <div
-            id={panelId}
-            ref={panelRef}
-            tabIndex={-1}
-            role="region"
-            aria-label="插入素材"
-            data-docked={panelDocked || undefined}
-            className="studio-editor-panel min-h-0 min-w-0 border-s border-(--studio-chrome-border) bg-background outline-none"
-            onKeyDown={(event) => {
-              if (event.key !== "Escape" || event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return;
-              event.preventDefault();
-              closeRightPanel();
-            }}
+            data-side="right"
+            data-open={rightPanelOpen ? "true" : "false"}
+            style={{ width: rightPanelOpen ? expandedPanelWidth : 0 }}
+            className="studio-dock-pane"
           >
-            {panelDocked && layout.panelMax > EDITOR_PANEL.min && (
+            <div className="studio-dock-pane-clip">
+              <div
+                id={panelId}
+                ref={panelRef}
+                tabIndex={-1}
+                role="region"
+                aria-label="插入素材"
+                aria-hidden={!rightPanelOpen || undefined}
+                inert={!rightPanelOpen}
+                data-docked=""
+                style={{ width: `${expandedPanelWidth}px` }}
+                className="studio-dock-pane-inner studio-editor-panel min-h-0 min-w-0 border-s border-(--studio-chrome-border) bg-background outline-none"
+                onKeyDown={(event) => {
+                  if (event.key !== "Escape" || event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return;
+                  event.preventDefault();
+                  closeRightPanel();
+                }}
+              >
+                <SourceInsertDrawer
+                  sources={sourcesList}
+                  activePageId={activePageId}
+                  onClose={closeRightPanel}
+                  onOpenFullLibrary={(sourceId) => onOpenSourceInLibrary(sourceId)}
+                  onAddMessageToCurrentPage={onAddMessageToCurrentPage}
+                  onAddMessageAsNewPage={onAddMessageAsNewPage}
+                />
+              </div>
+            </div>
+            {rightPanelOpen && layout.panelMax > EDITOR_PANEL.min && (
               <StudioPaneDivider
                 paneId={panelId}
                 label="调整编辑器右侧面板宽度"
                 edge="start"
-                width={panelWidth}
+                width={expandedPanelWidth}
                 min={EDITOR_PANEL.min}
                 max={layout.panelMax}
                 onPreview={panelPreference.setPreview}
                 onSave={savePanelWidth}
               />
             )}
-            <SourceInsertDrawer
-              sources={sourcesList}
-              activePageId={activePageId}
-              onClose={closeRightPanel}
-              onOpenFullLibrary={(sourceId) => onOpenSourceInLibrary(sourceId)}
-              onAddMessageToCurrentPage={onAddMessageToCurrentPage}
-              onAddMessageAsNewPage={onAddMessageAsNewPage}
-            />
           </div>
+        ) : (
+          <Sheet
+            open={rightPanelOpen}
+            onOpenChange={(next) => {
+              if (!next) closeRightPanel();
+            }}
+          >
+            <SheetContent
+              id={panelId}
+              side="right"
+              showCloseButton={false}
+              className="w-[min(22rem,100vw)] max-w-none gap-0 border-s border-(--studio-chrome-border) bg-background p-0"
+            >
+              <SheetTitle className="sr-only">插入素材</SheetTitle>
+              <SourceInsertDrawer
+                sources={sourcesList}
+                activePageId={activePageId}
+                onClose={closeRightPanel}
+                onOpenFullLibrary={(sourceId) => onOpenSourceInLibrary(sourceId)}
+                onAddMessageToCurrentPage={onAddMessageToCurrentPage}
+                onAddMessageAsNewPage={onAddMessageAsNewPage}
+              />
+            </SheetContent>
+          </Sheet>
         )}
       </div>
     </div>
