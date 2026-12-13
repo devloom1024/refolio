@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Monitor, Smartphone } from "lucide-react";
-import type { SiteConfig, SourceConversation, StudioProject } from "@core/contracts";
+import type { SiteConfig, SourceConversation } from "@core/contracts";
+import type { StudioMdxProject } from "../lib/workspace-project";
 import type { SiteBuildResult } from "@site/types";
 import { Button } from "@refolio/ui/components/button";
 import { Skeleton } from "@refolio/ui/components/skeleton";
@@ -14,7 +15,7 @@ type PreviewDocument = { html: string; id: string };
 
 export function SiteDraftPreview({ config, projects, sources }: {
   config: SiteConfig;
-  projects: StudioProject[];
+  projects: StudioMdxProject[];
   sources: Record<string, SourceConversation>;
 }) {
   const [device, setDevice] = useState<"desktop" | "phone">("desktop");

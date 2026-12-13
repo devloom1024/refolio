@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Download, FileText, FolderKanban, MoreHorizontal, Pencil, Plus, Search, Trash2 } from "lucide-react";
-import type { StudioProject } from "@core/contracts";
+import type { StudioMdxProject } from "../lib/workspace-project";
 import { Badge } from "@refolio/ui/components/badge";
 import { Button } from "@refolio/ui/components/button";
 import {
@@ -15,7 +15,7 @@ import { cn } from "../lib/utils";
 import type { StudioSnapshotStatus } from "../state/useStudioStore";
 
 type ProjectsViewProps = {
-  projects: StudioProject[];
+  projects: StudioMdxProject[];
   loadStatus: StudioSnapshotStatus;
   onRetryLoad: () => Promise<void>;
   onOpenProject: (projectId: string) => void;
@@ -42,7 +42,7 @@ export function ProjectsView({
 }: ProjectsViewProps) {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  const [pendingDelete, setPendingDelete] = useState<StudioProject | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<StudioMdxProject | null>(null);
   const loading = projects.length === 0 && loadStatus === "loading";
   const loadFailed = projects.length === 0 && loadStatus === "error";
 
@@ -153,7 +153,7 @@ export function ProjectsView({
                   className="relative flex min-h-26 min-w-0 flex-col gap-2.5 rounded-xl border border-(--studio-chrome-border) bg-card p-4 transition-colors hover:border-input hover:bg-muted/30 motion-reduce:transition-none"
                 >
                   <div className="flex min-w-0 items-center gap-2.5 pe-8">
-                    <ProjectMark title={title} logo={project.logo} className="size-9" />
+                    <ProjectMark title={title} logo={project.logo} logoPath={project.logoPath} className="size-9" />
                     <h2 className="min-w-0 text-base font-semibold">
                       <button
                         type="button"

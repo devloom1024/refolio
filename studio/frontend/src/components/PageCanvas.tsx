@@ -1,747 +1,517 @@
-import { memo, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import {
-  ArrowDown,
-  ArrowUp,
-  ArrowUpToLine,
-  Check,
-  Code2,
-  Eye,
-  EyeOff,
+  AlertTriangle,
+  Code,
   FilePlus2,
-  FolderKanban,
-  GripVertical,
-  Library,
-  MessageSquareQuote,
-  PanelRightOpen,
-  Pencil,
-  Plus,
+  ImagePlus,
+  Images,
+  Info,
   Sigma,
+  SlidersHorizontal,
   Sparkles,
-  Table2,
-  Trash2,
   Upload
 } from "lucide-react";
-import type {
-  PageBlock,
-  PageBlockKind,
-  ProjectPage,
-  SourceConversation,
-  StudioProject
-} from "@core/contracts";
-import {
-  pageBlockToContentBlocks,
-  type NewPageBlockDraft
-} from "@core/project";
-import { hydrateContentBlocksWithAssets } from "../loaders/importer";
-import { extractPageHeadings } from "../lib/page-outline";
+import type { InteractiveData } from "@core/contracts";
+import { updateMdxFrontmatter } from "@core/mdx-document";
+import { DilControlsProvider, DilRenderer } from "@refolio/core/dil";
+import { shadcnDilControls } from "@refolio/ui/dil-controls";
+import { renderMdxPageToHtml } from "@site/render-mdx";
+import { Button } from "@refolio/ui/components/button";
+import { Checkbox } from "@refolio/ui/components/checkbox";
+import { Input } from "@refolio/ui/components/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@refolio/ui/components/popover";
+import { Textarea } from "@refolio/ui/components/textarea";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@refolio/ui/components/tooltip";
+import type { PageHeadingItem } from "../lib/page-outline";
 import {
   clampPaneWidth,
   getPageTocMaxWidth,
+  PAGE_TOC_BODY_RESERVE,
   PAGE_TOC_PANE,
   usePaneContainerWidth,
   usePaneWidthPreference
 } from "../lib/pane-width";
-import { PageOutline } from "./PageOutline";
-import { PreviewSlot, StudioDocumentPreview } from "./StudioDocumentPreview";
-import { Badge } from "@refolio/ui/components/badge";
-import { Button } from "@refolio/ui/components/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger
-} from "@refolio/ui/components/dropdown-menu";
-import { Separator } from "@refolio/ui/components/separator";
-import { Textarea } from "@refolio/ui/components/textarea";
 import { cn } from "../lib/utils";
+import type { StudioMdxPage, StudioMdxProject, StudioMdxSection } from "../lib/workspace-project";
+import { resolveWorkspaceAssetUrl, uploadAssetBytes } from "../storage/studio-db";
+import type { EditorCanvasMode } from "./EditorToolbar";
+import { PageOutline } from "./PageOutline";
 
 type PageCanvasProps = {
-  canvasMode?: "edit" | "read";
-  actions: ReactNode;
-  rightPanel: ReactNode;
-  project: StudioProject;
-  activePage?: ProjectPage;
-  activeBlockId: string | null;
-  sidebarOpen: boolean;
-  hideHiddenBlocks: boolean;
-  sources: Record<string, SourceConversation>;
-  assetUrlMap: Record<string, string>;
-  onToggleHideHidden: () => void;
-  onRenamePage: (pageId: string, title: string) => void;
-  onSelectBlock: (pageId: string, blockId: string) => void;
-  onEditBlock: (pageId: string, blockId: string, trigger: HTMLElement | null) => void;
-  onUpdateBlock: (pageId: string, blockId: string, updater: (block: PageBlock) => PageBlock) => void;
-  onToggleBlockIncluded: (pageId: string, blockId: string) => void;
-  onRemoveBlock: (pageId: string, blockId: string) => void;
-  onReorderBlock: (pageId: string, fromIndex: number, toIndex: number) => void;
-  onMergeBlockWithPrev: (pageId: string, blockId: string) => void;
-  onAddBlockToPage: (pageId: string, draft: NewPageBlockDraft, insertIndex?: number) => void;
-  onOpenSourcesDrawer: () => void;
+  project: StudioMdxProject;
+  activePage: StudioMdxPage | null;
+  activeSection: StudioMdxSection | null;
+  mode: EditorCanvasMode;
+  toolbar?: ReactNode;
+  sourceCount: number;
+  onUpdatePageMdx: (pageSlug: string, nextRawMdx: string) => void;
+  onRenamePage: (pageSlug: string, title: string) => void;
   onAddFirstSection: () => void;
   onOpenQuickInit: () => void;
   onTriggerImport: () => void;
 };
 
-const BLOCK_KIND_LABELS: Record<PageBlockKind, string> = {
-  markdown: "文本",
-  code: "代码",
-  formula: "公式",
-  table: "表格",
-  callout: "提示卡片",
-  image: "图片",
-  "image-gallery": "图集",
-  svg: "SVG",
-  "dil-widget": "交互组件",
-  mathml: "MathML",
-  unknown: "未适配"
-};
-
-function InlineMarkdownEditor({
-  value,
-  onChange,
-  onDone,
-  onOpenDrawer
+function LiveMdxPreview({
+  html,
+  className
 }: {
-  value: string;
-  onChange: (next: string) => void;
-  onDone: () => void;
-  onOpenDrawer: () => void;
+  html: string;
+  className?: string;
 }) {
-  const ref = useRef<HTMLTextAreaElement | null>(null);
-  const supportsFieldSizing = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("field-sizing", "content");
+  const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const el = ref.current;
+    const el = containerRef.current;
     if (!el) return;
-    el.focus();
-    if (!supportsFieldSizing) {
-      el.style.height = "auto";
-      el.style.height = `${Math.max(72, el.scrollHeight + 4)}px`;
-    }
-  }, [supportsFieldSizing]);
 
-  useEffect(() => {
-    if (supportsFieldSizing) return;
-    const el = ref.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.max(72, el.scrollHeight + 4)}px`;
-  }, [value, supportsFieldSizing]);
+    const roots: Root[] = [];
+    const islands = el.querySelectorAll<HTMLElement>(".site-dil-island");
+    islands.forEach((island) => {
+      const payloadScript = island.querySelector<HTMLScriptElement>("script.site-dil-payload");
+      if (!payloadScript?.textContent) return;
+      try {
+        const parsed = JSON.parse(payloadScript.textContent) as {
+          title?: string;
+          interactive?: InteractiveData;
+        };
+        if (!parsed?.interactive) return;
+        const mount = document.createElement("div");
+        mount.className = "site-dil-mounted";
+        island.innerHTML = "";
+        island.appendChild(mount);
+        const root = createRoot(mount);
+        root.render(
+          <DilControlsProvider controls={shadcnDilControls}>
+            <DilRenderer interactive={parsed.interactive} />
+          </DilControlsProvider>
+        );
+        roots.push(root);
+      } catch {
+        // Leave fallback visible if payload JSON is malformed.
+      }
+    });
+
+    const onClick = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      const copyBtn = target?.closest<HTMLButtonElement>("[data-copy-code]");
+      if (copyBtn) {
+        const codeText = copyBtn.closest(".site-code-block")?.querySelector("pre code")?.textContent || "";
+        if (codeText && navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText(codeText).then(() => {
+            const orig = copyBtn.textContent;
+            copyBtn.textContent = "已复制";
+            setTimeout(() => {
+              copyBtn.textContent = orig || "复制";
+            }, 1500);
+          });
+        }
+      }
+    };
+
+    el.addEventListener("click", onClick);
+    return () => {
+      el.removeEventListener("click", onClick);
+      for (const root of roots) {
+        queueMicrotask(() => root.unmount());
+      }
+    };
+  }, [html]);
 
   return (
     <div
-      className="rounded-lg border border-primary/45 bg-card p-3 shadow-xs ring-2 ring-primary/10"
-      onClick={(e) => e.stopPropagation()}
-    >
-      <Textarea
-        ref={ref}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Escape" || ((e.metaKey || e.ctrlKey) && e.key === "Enter")) {
-            e.preventDefault();
-            onDone();
-          }
-        }}
-        spellCheck={false}
-        aria-label="原地编辑 Markdown"
-        className="min-h-18 max-h-[60vh] w-full resize-y border-0 bg-transparent p-0 font-mono text-[13px] leading-6 text-foreground shadow-none focus-visible:ring-0"
-      />
-      <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-border pt-2 text-[11px] text-muted-foreground">
-        <span>Esc 或 ⌘Enter 完成编辑</span>
-        <div className="flex items-center gap-1.5">
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={onOpenDrawer}
-            className="gap-1 text-muted-foreground hover:text-foreground"
-          >
-            <PanelRightOpen className="size-3" aria-hidden="true" />
-            <span>右侧高级编辑</span>
-          </Button>
-          <Button
-            type="button"
-            size="xs"
-            onClick={onDone}
-            className="gap-1"
-          >
-            <Check className="size-3" aria-hidden="true" />
-            <span>完成</span>
-          </Button>
-        </div>
-      </div>
-    </div>
+      ref={containerRef}
+      className={cn("site-prose studio-mdx-preview", className)}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
   );
 }
-
-function CanvasLayout({
-  heading,
-  rightPanel,
-  outline,
-  frameRef,
-  tocWidth,
-  documentRef,
-  isReadMode,
-  sidebarOpen,
-  pageId,
-  children
-}: {
-  heading: ReactNode;
-  rightPanel: ReactNode;
-  outline?: ReactNode;
-  frameRef?: RefObject<HTMLDivElement | null>;
-  tocWidth?: number;
-  documentRef?: RefObject<HTMLDivElement | null>;
-  isReadMode?: boolean;
-  sidebarOpen: boolean;
-  pageId?: string;
-  children: ReactNode;
-}) {
-  return (
-    <div
-      ref={frameRef}
-      className="studio-canvas-frame flex min-h-0 min-w-0 flex-1 overflow-hidden"
-      style={tocWidth ? ({ "--studio-toc-width": `${tocWidth}px` } as CSSProperties) : undefined}
-    >
-      <section aria-label={isReadMode ? "单页阅读画布" : "单页编辑画布"} className="studio-canvas-layout relative grid min-h-0 min-w-0 flex-1 overflow-hidden bg-background">
-        <header className="studio-canvas-heading studio-pane-container studio-scroll-header min-w-0">
-          <div className="studio-canvas-sheet mx-auto pt-6 pb-3" data-mode={isReadMode ? "read" : undefined}>
-            <div
-              className={
-                isReadMode
-                  ? cn("flex flex-col gap-2", !sidebarOpen && "ps-6 sm:ps-0")
-                  : cn("flex flex-col gap-2 pe-3 sm:ps-[3.125rem]", sidebarOpen ? "ps-3" : "ps-6")
-              }
-            >
-              {heading}
-            </div>
-          </div>
-        </header>
-        <div
-          key={pageId ? `doc-${pageId}` : "doc-empty"}
-          ref={documentRef}
-          className="studio-canvas-document studio-pane-container studio-scroll-region min-h-0 min-w-0 overflow-y-auto"
-        >
-          {children}
-        </div>
-        {outline}
-        {rightPanel}
-      </section>
-    </div>
-  );
-}
-
-const PageBlockPreview = memo(function PageBlockPreview({
-  block,
-  assetUrlMap
-}: {
-  block: PageBlock;
-  assetUrlMap: Record<string, string>;
-}) {
-  const contentBlocks = hydrateContentBlocksWithAssets(pageBlockToContentBlocks(block), assetUrlMap);
-  return (
-    <div className={cn("studio-block-preview", block.included === false && "opacity-45 grayscale")}>
-      {contentBlocks.length > 0 ? (
-        <StudioDocumentPreview blocks={contentBlocks} />
-      ) : (
-        <div className="py-1 text-xs text-muted-foreground">空白内容块</div>
-      )}
-      {block.kind === "dil-widget" && block.caption?.trim() && (
-        <p className="mt-2 text-center text-xs text-muted-foreground">{block.caption}</p>
-      )}
-    </div>
-  );
-});
 
 export function PageCanvas({
-  canvasMode = "edit",
-  actions,
-  rightPanel,
-  sidebarOpen,
   project,
   activePage,
-  activeBlockId,
-  hideHiddenBlocks,
-  sources,
-  assetUrlMap,
-  onToggleHideHidden,
+  activeSection: _activeSection,
+  mode,
+  toolbar,
+  sourceCount,
+  onUpdatePageMdx,
   onRenamePage,
-  onSelectBlock,
-  onEditBlock,
-  onUpdateBlock,
-  onToggleBlockIncluded,
-  onRemoveBlock,
-  onReorderBlock,
-  onMergeBlockWithPrev,
-  onAddBlockToPage,
-  onOpenSourcesDrawer,
   onAddFirstSection,
   onOpenQuickInit,
   onTriggerImport
 }: PageCanvasProps) {
-  const blockControlId = useId();
-  const [inlineEditBlockId, setInlineEditBlockId] = useState<string | null>(null);
-  const documentRef = useRef<HTMLDivElement>(null);
-  const { ref: canvasFrameRef, width: canvasFrameWidth } = usePaneContainerWidth();
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const { ref: canvasRef, width: canvasWidth } = usePaneContainerWidth();
   const tocPreference = usePaneWidthPreference(PAGE_TOC_PANE);
-  const tocMax = getPageTocMaxWidth(canvasFrameWidth);
-  const tocWidth = clampPaneWidth(
-    tocPreference.preview ?? tocPreference.preferred ?? PAGE_TOC_PANE.initial,
-    PAGE_TOC_PANE.min,
-    tocMax
-  );
-  const isReadMode = canvasMode === "read";
-  const sourceList = useMemo(() => Object.values(sources), [sources]);
+
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [uploadingImage, setUploadingImage] = useState(false);
 
   useEffect(() => {
-    setInlineEditBlockId(null);
-  }, [activePage?.id, isReadMode]);
+    setEditingTitle(false);
+  }, [activePage?.slug]);
 
-  const pageHeadings = useMemo(
-    () => extractPageHeadings(activePage, { includeHidden: !isReadMode && !hideHiddenBlocks }),
-    [activePage, isReadMode, hideHiddenBlocks]
-  );
+  const rendered = useMemo(() => {
+    if (!activePage) return null;
+    return renderMdxPageToHtml(activePage.rawMdx, {
+      fileSlug: activePage.slug,
+      pageTitle: activePage.title,
+      resolveAsset: (canonical) => resolveWorkspaceAssetUrl(canonical),
+      resolveWidget: (widgetPath) => project.widgets[widgetPath]
+    });
+  }, [activePage, project.widgets]);
 
-  const projectHeading = (
-    <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-      <h2 className="min-w-0 flex-[1_1_10rem] text-xl font-semibold tracking-tight break-anywhere sm:text-2xl">
-        {project.title || "未命名项目"}
-      </h2>
-      {actions}
-    </div>
-  );
+  const pageHeadings = useMemo<PageHeadingItem[]>(() => {
+    if (!rendered) return [];
+    return rendered.headings.map((h) => ({
+      id: h.id,
+      blockId: "mdx",
+      headingIndexInBlock: 0,
+      level: h.level,
+      depth: (h.level === 2 ? 0 : 1) as 0 | 1 | 2,
+      text: h.text
+    }));
+  }, [rendered]);
 
-  // Empty project onboarding canvas
-  const totalPages = project.sections.reduce((n, s) => n + s.pages.length, 0);
-  if (totalPages === 0) {
-    return (
-      <CanvasLayout heading={projectHeading} rightPanel={rightPanel} sidebarOpen={sidebarOpen}>
-        <div className="flex min-h-full flex-col items-center justify-center px-4 py-8 text-center sm:px-6 sm:py-12">
-          <div className="flex max-w-sm flex-col items-center gap-3">
-            <FolderKanban className="size-7 text-muted-foreground" strokeWidth={1.5} aria-hidden="true" />
-            <h2 className="text-lg font-semibold tracking-tight">项目还没有页面</h2>
-            <p className="text-sm leading-relaxed text-muted-foreground">
-              {sourceList.length > 0 ? "新建空白页面，或从素材库里的会话生成目录。" : "新建空白页面开始编排，也可以导入会话素材。"}
-            </p>
-            <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
-              <Button size="sm" onClick={onAddFirstSection}>
-                <Plus data-icon="inline-start" aria-hidden="true" />
-                新建空白页面
-              </Button>
-              {sourceList.length > 0 ? (
-                <>
-                  <Button size="sm" variant="outline" onClick={onOpenQuickInit}>
-                    <Sparkles data-icon="inline-start" aria-hidden="true" />
-                    从素材生成目录
-                  </Button>
-                  <Button size="sm" variant="ghost" className="gap-1.5 text-muted-foreground" onClick={onOpenSourcesDrawer}>
-                    <Library className="size-3.5" aria-hidden="true" />
-                    <span>浏览素材 ({sourceList.length})</span>
-                  </Button>
-                </>
-              ) : (
-                <Button size="sm" variant="outline" onClick={onTriggerImport}>
-                  <Upload data-icon="inline-start" aria-hidden="true" />
-                  导入会话源包
-                </Button>
-              )}
-            </div>
-          </div>
-        </div>
-      </CanvasLayout>
-    );
-  }
+  const showOutline = mode === "preview" && pageHeadings.length >= 2 && canvasWidth >= PAGE_TOC_BODY_RESERVE + PAGE_TOC_PANE.min;
+  const tocMax = getPageTocMaxWidth(canvasWidth);
+  const tocWidth = clampPaneWidth(tocPreference.preview ?? tocPreference.preferred ?? PAGE_TOC_PANE.initial, PAGE_TOC_PANE.min, tocMax);
+
+  const insertSnippet = useCallback((snippet: string) => {
+    if (!activePage) return;
+    const ta = textareaRef.current;
+    const raw = activePage.rawMdx;
+    if (!ta) {
+      const sep = raw.endsWith("\n\n") ? "" : (raw.endsWith("\n") ? "\n" : "\n\n");
+      onUpdatePageMdx(activePage.slug, `${raw}${sep}${snippet}\n`);
+      return;
+    }
+    const start = ta.selectionStart ?? raw.length;
+    const end = ta.selectionEnd ?? raw.length;
+    const before = raw.slice(0, start);
+    const after = raw.slice(end);
+    const lead = before.length === 0 || before.endsWith("\n\n") ? "" : (before.endsWith("\n") ? "\n" : "\n\n");
+    const trail = after.startsWith("\n") || after.length === 0 ? "\n" : "\n\n";
+    const next = `${before}${lead}${snippet}${trail}${after}`;
+    onUpdatePageMdx(activePage.slug, next);
+    const nextCursor = before.length + lead.length + snippet.length;
+    requestAnimationFrame(() => {
+      ta.focus();
+      ta.setSelectionRange(nextCursor, nextCursor);
+    });
+  }, [activePage, onUpdatePageMdx]);
+
+  const handleUploadImage = async (file: File) => {
+    if (!activePage) return;
+    setUploadingImage(true);
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const uploaded = await uploadAssetBytes(bytes, file.type || "image/png");
+      const alt = file.name.replace(/\.[^.]+$/, "").replace(/[\[\]\r\n]/g, " ").trim() || "图片";
+      insertSnippet(`![${alt}](../../${uploaded.path})`);
+    } finally {
+      setUploadingImage(false);
+    }
+  };
+
+  const commitTitle = () => {
+    if (activePage && titleDraft.trim() && titleDraft.trim() !== activePage.title) {
+      onRenamePage(activePage.slug, titleDraft.trim());
+    }
+    setEditingTitle(false);
+  };
+
+  const updateFrontmatterField = (patch: { summary?: string; draft?: boolean; tags?: string[] }) => {
+    if (!activePage) return;
+    const next = updateMdxFrontmatter(activePage.rawMdx, {
+      ...patch,
+      updatedAt: new Date().toISOString()
+    });
+    onUpdatePageMdx(activePage.slug, next);
+  };
 
   if (!activePage) {
     return (
-      <CanvasLayout heading={projectHeading} rightPanel={rightPanel} sidebarOpen={sidebarOpen}>
-        <p className="px-4 py-8 text-center text-sm text-muted-foreground">在左侧目录选择一个页面开始编辑</p>
-      </CanvasLayout>
+      <div className="flex min-h-0 flex-1 flex-col bg-background">
+        {toolbar && (
+          <div className="flex h-11 shrink-0 items-center justify-end border-b border-(--studio-chrome-border) px-4">
+            {toolbar}
+          </div>
+        )}
+        <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
+          <div className="max-w-md space-y-2">
+            <h2 className="text-lg font-semibold text-foreground">开始组织你的 MDX 教程</h2>
+            <p className="text-sm text-muted-foreground">
+              每个页面都是项目目录下的标准 <code className="rounded bg-muted px-1 py-0.5 text-xs">.mdx</code> 文件，支持 Git 版本管理与一键构建静态站点。
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {sourceCount > 0 ? (
+              <Button type="button" onClick={onOpenQuickInit}>
+                <Sparkles data-icon="inline-start" aria-hidden="true" />
+                从素材库快速建页
+              </Button>
+            ) : (
+              <Button type="button" onClick={onTriggerImport}>
+                <Upload data-icon="inline-start" aria-hidden="true" />
+                导入素材包
+              </Button>
+            )}
+            <Button type="button" variant="outline" onClick={onAddFirstSection}>
+              <FilePlus2 data-icon="inline-start" aria-hidden="true" />
+              新建空白页面
+            </Button>
+          </div>
+        </div>
+      </div>
     );
   }
 
-  const hiddenCount = activePage.blocks.filter((b) => b.included === false).length;
-  const visibleBlocksInReadMode = isReadMode
-    ? activePage.blocks.filter((b) => b.included !== false)
-    : activePage.blocks;
-
-  const pageHeading = (
-    <div className="flex flex-col gap-2 border-b border-(--studio-chrome-border) pb-2">
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">
-        {isReadMode ? (
-          <h1 className="min-w-0 flex-[1_1_12rem] text-xl font-bold tracking-tight text-foreground sm:text-[26px]">
-            {activePage.title || "未命名页面"}
-          </h1>
-        ) : (
-          <input
-            type="text"
-            value={activePage.title}
-            onChange={(e) => onRenamePage(activePage.id, e.target.value)}
-            placeholder="输入页面标题…"
-            aria-label="当前页标题"
-            className="min-w-0 flex-[1_1_12rem] border-0 bg-transparent p-0 text-xl font-bold tracking-tight text-foreground outline-none placeholder:text-muted-foreground/45 focus-visible:underline sm:text-[26px]"
-          />
-        )}
-        {actions}
-      </div>
-      {!isReadMode && hiddenCount > 0 && (
-        <button
-          type="button"
-          onClick={onToggleHideHidden}
-          className="inline-flex min-h-6 cursor-pointer items-center self-end gap-1 rounded px-1.5 text-xs text-muted-foreground tabular-nums transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-        >
-          {hideHiddenBlocks ? <Eye className="size-3" aria-hidden="true" /> : <EyeOff className="size-3" aria-hidden="true" />}
-          <span>{hideHiddenBlocks ? `显示 ${hiddenCount} 个跳过块` : `隐藏 ${hiddenCount} 个跳过块`}</span>
-        </button>
-      )}
-    </div>
-  );
-
-  const pageOutline = !rightPanel && pageHeadings.length > 0 ? (
-    <PageOutline
-      key={`toc-${activePage.id}`}
-      headings={pageHeadings}
-      scrollContainerRef={documentRef}
-      divider={{
-        width: tocWidth,
-        min: PAGE_TOC_PANE.min,
-        max: tocMax,
-        onPreview: tocPreference.setPreview,
-        onSave: tocPreference.save
-      }}
-    />
-  ) : null;
+  const frontmatter = rendered?.parsed.frontmatter;
+  const syntaxError = rendered?.parsed.mdxSyntaxError;
 
   return (
-    <CanvasLayout
-      heading={pageHeading}
-      rightPanel={rightPanel}
-      outline={pageOutline}
-      frameRef={canvasFrameRef}
-      tocWidth={tocWidth}
-      documentRef={documentRef}
-      isReadMode={isReadMode}
-      sidebarOpen={sidebarOpen}
-      pageId={activePage.id}
-    >
-      <div className="studio-canvas-sheet mx-auto pt-3 pb-20" data-mode={isReadMode ? "read" : undefined}>
-        {/* Block Flow */}
-        {isReadMode ? (
-          visibleBlocksInReadMode.length === 0 ? (
-            <p className="py-12 text-center text-sm text-muted-foreground">本页暂无可阅读内容</p>
+    <div ref={canvasRef} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/svg+xml"
+        className="sr-only"
+        aria-label="上传图片到全局 assets 目录"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void handleUploadImage(file);
+          e.target.value = "";
+        }}
+      />
+
+      {/* Minimal Page Header Bar */}
+      <header className="flex min-h-11 shrink-0 items-center justify-between gap-3 border-b border-(--studio-chrome-border) px-4 py-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          {editingTitle ? (
+            <Input
+              autoFocus
+              value={titleDraft}
+              onChange={(e) => setTitleDraft(e.target.value)}
+              onBlur={commitTitle}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  commitTitle();
+                } else if (e.key === "Escape") {
+                  setEditingTitle(false);
+                }
+              }}
+              aria-label="编辑页面标题"
+              className="h-7 max-w-md text-sm font-semibold"
+            />
           ) : (
-            <div className="space-y-3">
-              {visibleBlocksInReadMode.map((block) => (
-                <div key={block.id} data-canvas-block-id={block.id} className="min-w-0 py-0.5">
-                  {block.kind === "dil-widget" || (block.kind === "markdown" && block.markdown.length > 2500) ? (
-                    <PreviewSlot estimatedHeight={block.kind === "dil-widget" ? 640 : 320}>
-                      <PageBlockPreview block={block} assetUrlMap={assetUrlMap} />
-                    </PreviewSlot>
-                  ) : (
-                    <PageBlockPreview block={block} assetUrlMap={assetUrlMap} />
-                  )}
-                </div>
-              ))}
-            </div>
-          )
-        ) : activePage.blocks.length === 0 ? (
-          <div className="ms-0 rounded-xl border border-dashed border-border bg-sidebar/45 px-6 py-12 text-center sm:ms-[3.125rem] sm:me-3">
-            <p className="text-sm font-medium text-foreground">本页暂无内容</p>
-            <p className="mt-1 text-xs text-muted-foreground">
-              插入手写内容块，或从全局素材库挑选消息拆解加入。
-            </p>
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-              <Button size="sm" onClick={onOpenSourcesDrawer} className="gap-1.5">
-                <Library className="size-3.5" aria-hidden="true" />
-                <span>从素材库加入</span>
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => onAddBlockToPage(activePage.id, { kind: "markdown", markdown: "## 小节标题\n\n在此输入正文内容。" })}
-              >
-                插入 Markdown 块
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-1.5">
-            {activePage.blocks.map((block, realIdx) => {
-              const isHidden = block.included === false;
-              if (hideHiddenBlocks && isHidden) return null;
-              const prevBlock = realIdx > 0 ? activePage.blocks[realIdx - 1] : undefined;
-              const canMergeWithPrev = block.kind === "markdown" && prevBlock?.kind === "markdown";
-              const isSelected = activeBlockId === block.id;
-              const isInlineEditing = inlineEditBlockId === block.id && block.kind === "markdown";
-              const kindLabel = BLOCK_KIND_LABELS[block.kind];
-              const menuTriggerId = `${blockControlId}-${block.id}-menu`;
-              const surfaceId = `${blockControlId}-${block.id}-content`;
+            <button
+              type="button"
+              onClick={() => {
+                setTitleDraft(activePage.title);
+                setEditingTitle(true);
+              }}
+              title="点击编辑页面标题"
+              className="truncate rounded px-1 py-0.5 text-left text-sm font-semibold text-foreground hover:bg-muted/70 focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              {activePage.title}
+            </button>
+          )}
 
-              const openInspector = (trigger: HTMLElement | null) => {
-                setInlineEditBlockId(null);
-                onEditBlock(activePage.id, block.id, trigger);
-              };
-              const openInspectorFromMenu = () => openInspector(document.getElementById(menuTriggerId));
+          <Popover>
+            <Tooltip>
+              <TooltipTrigger render={
+                <PopoverTrigger render={
+                  <Button variant="ghost" size="icon-sm" aria-label="页面 Frontmatter 属性" />
+                }>
+                  <SlidersHorizontal className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                </PopoverTrigger>
+              } />
+              <TooltipContent side="bottom">页面属性（Frontmatter）</TooltipContent>
+            </Tooltip>
+            <PopoverContent align="start" className="w-80 space-y-3 p-3.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold">页面属性</span>
+                <code className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                  {activePage.slug}.mdx
+                </code>
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="mdx-fm-summary" className="text-xs text-muted-foreground">摘要</label>
+                <Textarea
+                  id="mdx-fm-summary"
+                  rows={2}
+                  value={frontmatter?.summary || ""}
+                  onChange={(e) => updateFrontmatterField({ summary: e.target.value || undefined })}
+                  placeholder="用于站点目录摘要与 SEO 描述"
+                  className="text-xs"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="mdx-fm-tags" className="text-xs text-muted-foreground">标签（逗号分隔）</label>
+                <Input
+                  id="mdx-fm-tags"
+                  value={(frontmatter?.tags || []).join(", ")}
+                  onChange={(e) => {
+                    const tags = e.target.value.split(/[,，]/).map((t) => t.trim()).filter(Boolean);
+                    updateFrontmatterField({ tags: tags.length > 0 ? tags : undefined });
+                  }}
+                  placeholder="llm, transformer"
+                  className="h-8 text-xs"
+                />
+              </div>
+              <label className="flex cursor-pointer items-center gap-2 text-xs">
+                <Checkbox
+                  checked={Boolean(frontmatter?.draft)}
+                  onCheckedChange={(checked) => updateFrontmatterField({ draft: Boolean(checked) })}
+                />
+                <span>标记为草稿（不发布到静态站点）</span>
+              </label>
+            </PopoverContent>
+          </Popover>
 
-              return (
-                <div
-                  key={block.id}
-                  data-canvas-block-id={block.id}
-                  className="group relative flex items-start gap-1.5"
-                >
-                  {/* Left-margin tactile block gutter (+ and ⋮⋮ menu) */}
-                  {!isInlineEditing && (
-                    <div
-                      onClick={(e) => e.stopPropagation()}
-                      className={`studio-hover-reveal hidden w-8 shrink-0 items-center justify-end gap-0.5 pt-2 transition-opacity sm:flex ${
-                        isSelected
-                          ? "opacity-100"
-                          : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onAddBlockToPage(activePage.id, { kind: "markdown", markdown: "" }, realIdx + 1)}
-                        title="在下方插入文本块"
-                        aria-label="在此块下方插入文本块"
-                        className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                      >
-                        <Plus className="size-3" aria-hidden="true" />
-                      </button>
+          {syntaxError && (
+            <span
+              role="status"
+              title={syntaxError.message}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md bg-amber-500/12 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300"
+            >
+              <AlertTriangle className="size-3" aria-hidden="true" />
+              MDX 语法提示{syntaxError.line ? `（第 ${syntaxError.line} 行）` : ""}
+            </span>
+          )}
+        </div>
 
-                      <DropdownMenu>
-                        <DropdownMenuTrigger
-                          id={menuTriggerId}
-                          render={
-                            <button
-                              type="button"
-                              title="块操作菜单"
-                              aria-label="打开内容块操作菜单"
-                              className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                            />
-                          }
-                        >
-                          <GripVertical className="size-3.5" aria-hidden="true" />
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="start" side="bottom" sideOffset={4} className="w-44 text-xs">
-                          <DropdownMenuItem
-                            onClick={() => {
-                              if (block.kind === "markdown") {
-                                setInlineEditBlockId(block.id);
-                                onSelectBlock(activePage.id, block.id);
-                              } else {
-                                openInspectorFromMenu();
-                              }
-                            }}
-                          >
-                            <Pencil className="size-3.5" aria-hidden="true" />
-                            <span>{block.kind === "markdown" ? "原地编辑" : "在右侧编辑属性"}</span>
-                          </DropdownMenuItem>
-                          {block.kind === "markdown" && (
-                            <DropdownMenuItem onClick={openInspectorFromMenu}>
-                              <PanelRightOpen className="size-3.5" aria-hidden="true" />
-                              <span>右侧属性与溯源</span>
-                            </DropdownMenuItem>
-                          )}
-                          <DropdownMenuSeparator />
-                          {canMergeWithPrev && (
-                            <DropdownMenuItem onClick={() => onMergeBlockWithPrev(activePage.id, block.id)}>
-                              <ArrowUpToLine className="size-3.5" aria-hidden="true" />
-                              <span>合并到上一文本块</span>
-                            </DropdownMenuItem>
-                          )}
-                          {realIdx > 0 && (
-                            <DropdownMenuItem onClick={() => onReorderBlock(activePage.id, realIdx, realIdx - 1)}>
-                              <ArrowUp className="size-3.5" aria-hidden="true" />
-                              <span>上移此块</span>
-                            </DropdownMenuItem>
-                          )}
-                          {realIdx < activePage.blocks.length - 1 && (
-                            <DropdownMenuItem onClick={() => onReorderBlock(activePage.id, realIdx, realIdx + 1)}>
-                              <ArrowDown className="size-3.5" aria-hidden="true" />
-                              <span>下移此块</span>
-                            </DropdownMenuItem>
-                          )}
-                          <DropdownMenuItem onClick={() => onToggleBlockIncluded(activePage.id, block.id)}>
-                            {isHidden ? <Eye className="size-3.5" aria-hidden="true" /> : <EyeOff className="size-3.5" aria-hidden="true" />}
-                            <span>{isHidden ? "恢复导出此块" : "导出时跳过此块"}</span>
-                          </DropdownMenuItem>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            variant="destructive"
-                            onClick={() => onRemoveBlock(activePage.id, block.id)}
-                          >
-                            <Trash2 className="size-3.5" aria-hidden="true" />
-                            <span>删除此块</span>
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    </div>
-                  )}
+        {toolbar}
+      </header>
 
-                  {/* Block Content Surface */}
-                  <div
-                    id={surfaceId}
-                    tabIndex={isInlineEditing ? undefined : 0}
-                    onClick={() => onSelectBlock(activePage.id, block.id)}
-                    onKeyDown={(e) => {
-                      if (e.target !== e.currentTarget) return;
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        if (block.kind === "markdown") {
-                          setInlineEditBlockId(block.id);
-                          onSelectBlock(activePage.id, block.id);
-                        } else {
-                          openInspector(e.currentTarget);
-                        }
-                      }
-                    }}
-                    onDoubleClick={(e) => {
-                      e.stopPropagation();
-                      if (block.kind === "markdown") {
-                        setInlineEditBlockId(block.id);
-                        onSelectBlock(activePage.id, block.id);
-                      } else {
-                        openInspector(e.currentTarget);
-                      }
-                    }}
-                    className={`relative min-w-0 flex-1 rounded-lg px-3 py-1.5 transition-colors focus-visible:outline-2 focus-visible:outline-ring ${
-                      isInlineEditing
-                        ? "px-0 py-1 sm:ms-[2.375rem]"
-                        : isSelected
-                          ? "bg-accent/35 ring-1 ring-primary/30"
-                          : isHidden
-                            ? "border border-dashed border-border bg-muted/35"
-                            : "hover:bg-muted/40"
-                    }`}
-                  >
-                    {!isInlineEditing && (isSelected || isHidden) && (
-                      <div className="mb-1 flex items-center justify-between gap-2 text-[10.5px]">
-                        <div className="flex items-center gap-1.5">
-                          {isSelected && (
-                            <span className="font-medium text-primary">
-                              {kindLabel}
-                              {block.kind === "code" && block.language ? ` ${block.language}` : ""}
-                              {block.kind === "image-gallery" ? ` (${block.images.length})` : ""}
-                            </span>
-                          )}
-                          {isHidden && (
-                            <Badge className="border-destructive/25 bg-destructive/10 px-1.5 py-0 text-[10px] text-destructive">
-                              导出跳过
-                            </Badge>
-                          )}
-                        </div>
-                        {isSelected && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openInspector(e.currentTarget);
-                            }}
-                            className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
-                          >
-                            <Pencil className="size-2.5" aria-hidden="true" />
-                            <span>{block.kind === "dil-widget" ? "组件属性" : "编辑"}</span>
-                          </button>
-                        )}
-                      </div>
-                    )}
+      {/* Subtle Quick Insert Bar (in Source / Split modes) */}
+      {mode !== "preview" && (
+        <div
+          role="toolbar"
+          aria-label="快捷插入 MDX 组件"
+          className="flex shrink-0 flex-wrap items-center gap-1 border-b border-(--studio-chrome-border) px-4 py-1"
+        >
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            onClick={() => insertSnippet('<Callout type="tip" title="提示">\n  在这里补充重点说明。\n</Callout>')}
+          >
+            <Info data-icon="inline-start" aria-hidden="true" />
+            提示块
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            disabled={uploadingImage}
+            onClick={() => imageInputRef.current?.click()}
+          >
+            <ImagePlus data-icon="inline-start" aria-hidden="true" />
+            {uploadingImage ? "上传中…" : "图片"}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            onClick={() => insertSnippet('<ImageGallery layout="bento" caption="图集说明">\n  <Image src="../../assets/placeholder.png" alt="图片 1" />\n</ImageGallery>')}
+          >
+            <Images data-icon="inline-start" aria-hidden="true" />
+            图集
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            onClick={() => insertSnippet("$$\nE = mc^2\n$$")}
+          >
+            <Sigma data-icon="inline-start" aria-hidden="true" />
+            公式
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            onClick={() => insertSnippet('```ts title="example.ts"\n// code\n```')}
+          >
+            <Code data-icon="inline-start" aria-hidden="true" />
+            代码块
+          </Button>
+        </div>
+      )}
 
-                    {isInlineEditing && block.kind === "markdown" ? (
-                      <InlineMarkdownEditor
-                        value={block.markdown}
-                        onChange={(nextMarkdown) =>
-                          onUpdateBlock(activePage.id, block.id, (b) =>
-                            b.kind === "markdown"
-                              ? {
-                                ...b,
-                                markdown: nextMarkdown,
-                                ...(b.origin ? { origin: { ...b.origin, isModified: true } } : {})
-                              }
-                              : b
-                          )
-                        }
-                        onDone={() => setInlineEditBlockId(null)}
-                        onOpenDrawer={() => openInspector(document.getElementById(surfaceId))}
-                      />
-                    ) : (
-                      block.kind === "dil-widget" || (block.kind === "markdown" && block.markdown.length > 2500) ? (
-                        <PreviewSlot eager={isSelected} estimatedHeight={block.kind === "dil-widget" ? 640 : 320}>
-                          <PageBlockPreview block={block} assetUrlMap={assetUrlMap} />
-                        </PreviewSlot>
-                      ) : (
-                        <PageBlockPreview block={block} assetUrlMap={assetUrlMap} />
-                      )
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-
-            {/* Slim inline append strip directly beneath last block */}
-            <div className="mt-6 flex flex-wrap items-center gap-1 border-t border-border/70 pt-3 text-xs text-muted-foreground opacity-80 transition-opacity hover:opacity-100 focus-within:opacity-100 sm:ms-[3.125rem] sm:me-3">
-              <span className="mr-1 text-[11px]">插入</span>
-              <Button
-                size="xs"
-                variant="ghost"
-                className="gap-1 text-muted-foreground hover:text-foreground"
-                onClick={() => onAddBlockToPage(activePage.id, { kind: "markdown", markdown: "在此输入正文…" })}
-              >
-                <FilePlus2 className="size-3" aria-hidden="true" />
-                <span>文本</span>
-              </Button>
-              <Button
-                size="xs"
-                variant="ghost"
-                className="gap-1 text-muted-foreground hover:text-foreground"
-                onClick={() => onAddBlockToPage(activePage.id, { kind: "code", language: "typescript", code: "// 代码示例\n" })}
-              >
-                <Code2 className="size-3" aria-hidden="true" />
-                <span>代码</span>
-              </Button>
-              <Button
-                size="xs"
-                variant="ghost"
-                className="gap-1 text-muted-foreground hover:text-foreground"
-                onClick={() => onAddBlockToPage(activePage.id, { kind: "formula", latex: "E = mc^2" })}
-              >
-                <Sigma className="size-3" aria-hidden="true" />
-                <span>公式</span>
-              </Button>
-              <Button
-                size="xs"
-                variant="ghost"
-                className="gap-1 text-muted-foreground hover:text-foreground"
-                onClick={() => onAddBlockToPage(activePage.id, { kind: "table", headers: ["列 1", "列 2"], rows: [["", ""]] })}
-              >
-                <Table2 className="size-3" aria-hidden="true" />
-                <span>表格</span>
-              </Button>
-              <Button
-                size="xs"
-                variant="ghost"
-                className="gap-1 text-muted-foreground hover:text-foreground"
-                onClick={() => onAddBlockToPage(activePage.id, { kind: "callout", variant: "tip", title: "提示", markdown: "在此填写补充说明…" })}
-              >
-                <MessageSquareQuote className="size-3" aria-hidden="true" />
-                <span>提示卡片</span>
-              </Button>
-              <Separator orientation="vertical" className="mx-1 h-3.5" />
-              <Button
-                size="xs"
-                variant="ghost"
-                className="gap-1 text-primary hover:bg-accent hover:text-accent-foreground"
-                onClick={onOpenSourcesDrawer}
-              >
-                <Library className="size-3" aria-hidden="true" />
-                <span>从素材库加入</span>
-              </Button>
-            </div>
+      {/* Main Content Area: Source / Split / Preview */}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {mode !== "preview" && (
+          <div className={cn(
+            "flex min-h-0 min-w-0 flex-1 flex-col",
+            mode === "split" && "border-e border-(--studio-chrome-border)"
+          )}>
+            <textarea
+              ref={textareaRef}
+              value={activePage.rawMdx}
+              onChange={(e) => onUpdatePageMdx(activePage.slug, e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+                  e.preventDefault();
+                  const ta = e.currentTarget;
+                  const start = ta.selectionStart;
+                  const end = ta.selectionEnd;
+                  const val = activePage.rawMdx;
+                  const next = `${val.slice(0, start)}  ${val.slice(end)}`;
+                  onUpdatePageMdx(activePage.slug, next);
+                  requestAnimationFrame(() => {
+                    ta.setSelectionRange(start + 2, start + 2);
+                  });
+                }
+              }}
+              spellCheck={false}
+              aria-label="MDX 源码编辑器"
+              placeholder="在此编写标准 Markdown 与 MDX 组件（<Callout>、<ImageGallery>、<DilWidget>）…"
+              className="studio-scroll-region min-h-0 w-full flex-1 resize-none bg-background px-6 py-5 font-mono text-[13.5px] leading-relaxed text-foreground outline-none placeholder:text-muted-foreground/60"
+            />
           </div>
         )}
+
+        {mode !== "source" && (
+          <div
+            ref={scrollRef}
+            className="studio-scroll-region min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-6 sm:px-7"
+          >
+            <article className="mx-auto max-w-(--studio-reading-width)">
+              <h1 className="mb-4 text-xl font-semibold tracking-tight text-foreground sm:text-[22px] sm:leading-[1.35]">
+                {activePage.title}
+              </h1>
+              {rendered?.html ? (
+                <LiveMdxPreview html={rendered.html} />
+              ) : (
+                <p className="text-sm text-muted-foreground">暂无正文内容，请在左侧开始写作或插入素材。</p>
+              )}
+            </article>
+          </div>
+        )}
+
+        {showOutline && (
+          <PageOutline
+            headings={pageHeadings}
+            scrollContainerRef={scrollRef}
+            divider={tocMax > PAGE_TOC_PANE.min ? {
+              width: tocWidth,
+              min: PAGE_TOC_PANE.min,
+              max: tocMax,
+              onPreview: tocPreference.setPreview,
+              onSave: tocPreference.save
+            } : undefined}
+          />
+        )}
       </div>
-    </CanvasLayout>
+    </div>
   );
 }

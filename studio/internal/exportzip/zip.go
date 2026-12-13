@@ -8,9 +8,12 @@ import (
 	"io"
 	"path"
 	"strings"
-
-	"github.com/devloom1024/refolio/studio/internal/blob"
 )
+
+// AssetOpener streams a disk-backed asset by hash or canonical path.
+type AssetOpener interface {
+	Open(hashOrPath string) (io.ReadCloser, int64, error)
+}
 
 // FileEntry represents a frontend-computed file (already rendered as text or base64 bytes).
 // The Go backend performs zero content rendering; it strictly archives supplied entries and blobs.
@@ -42,8 +45,8 @@ func sanitizeArchivePath(raw string) (string, error) {
 	return cleaned, nil
 }
 
-// WriteZip streams all supplied files and disk-backed blobs into dst.
-func WriteZip(dst io.Writer, req PackRequest, blobs *blob.Store) error {
+// WriteZip streams all supplied files and disk-backed assets into dst.
+func WriteZip(dst io.Writer, req PackRequest, assets AssetOpener) error {
 	if len(req.Files) == 0 && len(req.AssetRefs) == 0 {
 		return errors.New("empty archive request")
 	}
@@ -95,11 +98,11 @@ func WriteZip(dst io.Writer, req PackRequest, blobs *blob.Store) error {
 		}
 		seen[arcPath] = struct{}{}
 
-		if blobs == nil {
+		if assets == nil {
 			_ = zw.Close()
-			return fmt.Errorf("blob store unavailable for asset %s", ref.AssetHash)
+			return fmt.Errorf("asset store unavailable for asset %s", ref.AssetHash)
 		}
-		src, _, err := blobs.Open(ref.AssetHash)
+		src, _, err := assets.Open(ref.AssetHash)
 		if err != nil {
 			_ = zw.Close()
 			return fmt.Errorf("open asset %s for %s: %w", ref.AssetHash, arcPath, err)

@@ -14,49 +14,99 @@ import (
 	"sync"
 	"time"
 
-	"github.com/devloom1024/refolio/studio/internal/blob"
 	"github.com/devloom1024/refolio/studio/internal/config"
-	"github.com/devloom1024/refolio/studio/internal/db"
+	"github.com/devloom1024/refolio/studio/internal/credentials"
 	"github.com/devloom1024/refolio/studio/internal/exportzip"
 	"github.com/devloom1024/refolio/studio/internal/sitepublish"
+	"github.com/devloom1024/refolio/studio/internal/workspace"
 )
 
 const maxAssetUploadBytes = 50 << 20 // 50 MiB per asset
 
 type Handler struct {
 	assetMaintenance sync.RWMutex
+	wsMu             sync.RWMutex
 	cfg              config.Config
 	instanceID       string
 	port             int
-	store            *db.Store
-	blobs            *blob.Store
+	creds            *credentials.Store
+	ws               *workspace.Store
+	wsUnsub          func()
 	pairs            *PairManager
 	mux              *http.ServeMux
 	onChanged        func(kind string)
-	publishedDir     string
+	subsMu           sync.RWMutex
+	nextSubID        int
+	subs             map[int]func(workspace.WorkspaceEvent)
 }
 
-func NewHandler(cfg config.Config, store *db.Store, blobs *blob.Store, port int, onPairRequest func(PairRequest)) (*Handler, error) {
-	instanceID, err := store.GetOrCreateInstanceID()
-	if err != nil {
-		return nil, err
-	}
-	publishedDir := ""
-	if cfg.DataDir != "" {
-		publishedDir = filepath.Join(cfg.DataDir, "published")
+func NewHandler(
+	cfg config.Config,
+	creds *credentials.Store,
+	ws *workspace.Store,
+	port int,
+	onPairRequest func(PairRequest),
+) (*Handler, error) {
+	if creds == nil || ws == nil {
+		return nil, errors.New("credentials store and workspace store are required")
 	}
 	h := &Handler{
-		cfg:          cfg,
-		instanceID:   instanceID,
-		port:         port,
-		store:        store,
-		blobs:        blobs,
-		pairs:        NewPairManager(5*time.Minute, onPairRequest),
-		mux:          http.NewServeMux(),
-		publishedDir: publishedDir,
+		cfg:        cfg,
+		instanceID: creds.GetOrCreateInstanceID(),
+		port:       port,
+		creds:      creds,
+		ws:         ws,
+		pairs:      NewPairManager(5*time.Minute, onPairRequest),
+		mux:        http.NewServeMux(),
+		subs:       make(map[int]func(workspace.WorkspaceEvent)),
 	}
+	h.bindWorkspaceLocked(ws)
 	h.registerRoutes()
 	return h, nil
+}
+
+func (h *Handler) bindWorkspaceLocked(ws *workspace.Store) {
+	if h.wsUnsub != nil {
+		h.wsUnsub()
+		h.wsUnsub = nil
+	}
+	h.ws = ws
+	if ws != nil {
+		h.wsUnsub = ws.Subscribe(func(ev workspace.WorkspaceEvent) {
+			h.broadcastEvent(ev)
+		})
+	}
+}
+
+func (h *Handler) Workspace() *workspace.Store {
+	h.wsMu.RLock()
+	defer h.wsMu.RUnlock()
+	return h.ws
+}
+
+func (h *Handler) subscribeEvents(fn func(workspace.WorkspaceEvent)) func() {
+	h.subsMu.Lock()
+	id := h.nextSubID
+	h.nextSubID++
+	h.subs[id] = fn
+	h.subsMu.Unlock()
+	return func() {
+		h.subsMu.Lock()
+		delete(h.subs, id)
+		h.subsMu.Unlock()
+	}
+}
+
+func (h *Handler) broadcastEvent(ev workspace.WorkspaceEvent) {
+	h.subsMu.RLock()
+	fns := make([]func(workspace.WorkspaceEvent), 0, len(h.subs))
+	for _, fn := range h.subs {
+		fns = append(fns, fn)
+	}
+	h.subsMu.RUnlock()
+	for _, fn := range fns {
+		fn(ev)
+	}
 }
 
 func (h *Handler) SetPort(port int) {
@@ -71,8 +121,18 @@ func (h *Handler) Pairs() *PairManager {
 	return h.pairs
 }
 
+func (h *Handler) PublishedDir() string {
+	if h.cfg.Mode == config.ModeRemote && h.cfg.DataDir != "" {
+		return filepath.Join(h.cfg.DataDir, "published")
+	}
+	ws := h.Workspace()
+	if ws == nil {
+		return ""
+	}
+	return filepath.Join(ws.Root(), ".refolio", "published")
+}
+
 func (h *Handler) ApprovePair(id string) (PairRequest, error) {
-	// Look up pending request to get client name before creating token.
 	pending := h.pairs.ListPending()
 	clientName := "Chrome Extension"
 	for _, p := range pending {
@@ -81,15 +141,11 @@ func (h *Handler) ApprovePair(id string) (PairRequest, error) {
 			break
 		}
 	}
-	plainToken, _, err := h.store.CreateToken(clientName, "full")
+	plainToken, _, err := h.creds.CreateToken(clientName, "full")
 	if err != nil {
 		return PairRequest{}, err
 	}
-	req, err := h.pairs.Approve(id, plainToken)
-	if err != nil {
-		return PairRequest{}, err
-	}
-	return req, nil
+	return h.pairs.Approve(id, plainToken)
 }
 
 func (h *Handler) RejectPair(id string) (PairRequest, error) {
@@ -97,66 +153,83 @@ func (h *Handler) RejectPair(id string) (PairRequest, error) {
 }
 
 func (h *Handler) registerRoutes() {
-	// Public health check for local discovery & remote connection testing
+	// Health, auth, local session bootstrap & Chrome extension pairing
 	h.mux.HandleFunc("GET /api/health", h.handleHealth)
-	// Dedicated auth verification probe (decoupled from domain resource routes)
 	h.mux.HandleFunc("GET /api/auth/verify", h.requireAuth(h.handleAuthVerify))
-
-	// Local-only session bootstrap (never available in remote mode or to chrome-extension://)
 	h.mux.HandleFunc("GET /api/session/local", h.handleLocalSession)
 
-	// Local pairing endpoints (initiated by Chrome extension on 127.0.0.1)
 	h.mux.HandleFunc("POST /api/pair/request", h.handlePairRequest)
 	h.mux.HandleFunc("GET /api/pair/status/{id}", h.handlePairStatus)
 	h.mux.HandleFunc("GET /api/pair/pending", h.requireAuth(h.handlePairPending))
 	h.mux.HandleFunc("POST /api/pair/approve/{id}", h.requireAuth(h.handlePairApprove))
 	h.mux.HandleFunc("POST /api/pair/reject/{id}", h.requireAuth(h.handlePairReject))
 
-	// Tokens management
+	// Out-of-repo API token management (~/.refolio/credentials.json)
 	h.mux.HandleFunc("GET /api/tokens", h.requireAuth(h.handleListTokens))
 	h.mux.HandleFunc("POST /api/tokens", h.requireAuth(h.handleCreateToken))
 	h.mux.HandleFunc("DELETE /api/tokens/{id}", h.requireAuth(h.handleRevokeToken))
 
-	// Core studio data APIs
-	h.mux.HandleFunc("GET /api/snapshot", h.requireAuth(h.handleGetSnapshot))
+	// Workspace v1 info, switch/create, native folder picker, live fsnotify SSE, index & GC
+	h.mux.HandleFunc("GET /api/workspace/info", h.requireAuth(h.handleWorkspaceInfo))
+	h.mux.HandleFunc("POST /api/workspace/switch", h.requireAuth(h.handleSwitchWorkspace))
+	h.mux.HandleFunc("POST /api/workspace/pick-directory", h.requireAuth(h.handlePickWorkspaceDirectory))
+	h.mux.HandleFunc("GET /api/workspace/events", h.requireAuth(h.handleWorkspaceEvents))
+	h.mux.HandleFunc("POST /api/workspace/reindex", h.requireAuth(h.handleWorkspaceReindex))
+	h.mux.HandleFunc("POST /api/workspace/gc", h.requireAuth(h.handleWorkspaceGC))
+
+	// Workspace Git quick operations (status, init, remote, commit, push)
+	h.mux.HandleFunc("GET /api/workspace/git/status", h.requireAuth(h.handleGitStatus))
+	h.mux.HandleFunc("POST /api/workspace/git/init", h.requireAuth(h.handleGitInit))
+	h.mux.HandleFunc("PUT /api/workspace/git/remote", h.requireAuth(h.handleGitSetRemote))
+	h.mux.HandleFunc("POST /api/workspace/git/commit", h.requireAuth(h.handleGitCommit))
+	h.mux.HandleFunc("POST /api/workspace/git/push", h.requireAuth(h.handleGitPush))
+
+	// Workspace site config (refolio.yaml)
+	h.mux.HandleFunc("GET /api/workspace/site-config", h.requireAuth(h.handleGetSiteConfig))
+	h.mux.HandleFunc("PUT /api/workspace/site-config", h.requireAuth(h.handleSetSiteConfig))
+	h.mux.HandleFunc("GET /api/site/config", h.requireAuth(h.handleGetSiteConfig))
+	h.mux.HandleFunc("PUT /api/site/config", h.requireAuth(h.handleSetSiteConfig))
+
+	// Workspace projects (project.yaml), MDX pages (*.mdx), and DIL widgets (widgets/*.dil.json)
+	h.mux.HandleFunc("GET /api/workspace/projects", h.requireAuth(h.handleListProjects))
+	h.mux.HandleFunc("GET /api/workspace/projects/{slug}", h.requireAuth(h.handleGetProject))
+	h.mux.HandleFunc("PUT /api/workspace/projects/{slug}", h.requireAuth(h.handleSaveProject))
+	h.mux.HandleFunc("DELETE /api/workspace/projects/{slug}", h.requireAuth(h.handleDeleteProject))
+
+	h.mux.HandleFunc("GET /api/workspace/projects/{slug}/pages/{pageSlug}", h.requireAuth(h.handleGetPage))
+	h.mux.HandleFunc("PUT /api/workspace/projects/{slug}/pages/{pageSlug}", h.requireAuth(h.handlePutPage))
+	h.mux.HandleFunc("DELETE /api/workspace/projects/{slug}/pages/{pageSlug}", h.requireAuth(h.handleDeletePage))
+
+	h.mux.HandleFunc("GET /api/workspace/projects/{slug}/widgets/{widgetId}", h.requireAuth(h.handleGetWidget))
+	h.mux.HandleFunc("PUT /api/workspace/projects/{slug}/widgets/{widgetId}", h.requireAuth(h.handlePutWidget))
+	h.mux.HandleFunc("DELETE /api/workspace/projects/{slug}/widgets/{widgetId}", h.requireAuth(h.handleDeleteWidget))
+
+	// Sources (sources/<id>.json + FTS5) — directly compatible with Chrome plugin ingest
 	h.mux.HandleFunc("GET /api/sources", h.requireAuth(h.handleListSources))
+	h.mux.HandleFunc("GET /api/sources/{id}", h.requireAuth(h.handleGetSource))
 	h.mux.HandleFunc("POST /api/sources/check-assets", h.requireAuth(h.handleCheckAssets))
 	h.mux.HandleFunc("POST /api/sources", h.requireAuth(h.handleUpsertSources))
 	h.mux.HandleFunc("DELETE /api/sources/{id}", h.requireAuth(h.handleDeleteSource))
 
-	// Binary blob endpoints
+	// Global shared assets (assets/<sha256_16>.<ext>)
 	h.mux.HandleFunc("PUT /api/assets/{hash}", h.requireAuth(h.handlePutAsset))
 	h.mux.HandleFunc("GET /api/assets/{hash}", h.handleGetAsset)
-	h.mux.HandleFunc("POST /api/assets/prune", h.requireAuth(h.handlePruneAssets))
+	h.mux.HandleFunc("GET /api/workspace/assets/{hash}", h.handleGetAsset)
+	h.mux.HandleFunc("POST /api/assets/prune", h.requireAuth(h.handleWorkspaceGC))
 
-	// Projects CRUD & state
-	h.mux.HandleFunc("GET /api/projects", h.requireAuth(h.handleListProjects))
-	h.mux.HandleFunc("PUT /api/projects/{id}", h.requireAuth(h.handleUpsertProject))
-	h.mux.HandleFunc("DELETE /api/projects/{id}", h.requireAuth(h.handleDeleteProject))
-	h.mux.HandleFunc("GET /api/projects/{id}/versions", h.requireAuth(h.handleListProjectVersions))
-	h.mux.HandleFunc("GET /api/projects/{id}/versions/{version}", h.requireAuth(h.handleGetProjectVersion))
-	h.mux.HandleFunc("POST /api/projects/{id}/versions", h.requireAuth(h.handleCreateProjectVersion))
-	h.mux.HandleFunc("POST /api/projects/{id}/versions/{version}/restore", h.requireAuth(h.handleRestoreProjectVersion))
+	// Local UI preference, streaming ZIP packager, and static site publish
 	h.mux.HandleFunc("PUT /api/state/last-active-project", h.requireAuth(h.handleSetLastActiveProject))
-
-	// Pure backend streaming ZIP packager (zero rendering logic)
 	h.mux.HandleFunc("POST /api/export/zip", h.requireAuth(h.handleExportZip))
-
-	// Static reader site configuration & atomic publish
-	h.mux.HandleFunc("GET /api/site/config", h.requireAuth(h.handleGetSiteConfig))
-	h.mux.HandleFunc("PUT /api/site/config", h.requireAuth(h.handleSetSiteConfig))
 	h.mux.HandleFunc("GET /api/site/status", h.requireAuth(h.handleGetSiteStatus))
 	h.mux.HandleFunc("POST /api/site/publish", h.requireAuth(h.handlePublishSite))
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// 1. Prevent DNS rebinding in local/desktop mode by checking Host header.
 	if h.cfg.Mode != config.ModeRemote && !isAllowedLocalHost(r.Host) {
 		writeJSONError(w, http.StatusForbidden, "FORBIDDEN_HOST", "host not allowed")
 		return
 	}
 
-	// 2. Origin & CORS check.
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin != "" {
 		if !h.isAllowedOrigin(origin, r.Host) {
@@ -249,10 +322,16 @@ func extractBearer(r *http.Request) string {
 	if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
 		return strings.TrimSpace(auth[7:])
 	}
+	// EventSource (SSE) cannot set custom Authorization headers; allow query token strictly on SSE endpoint.
+	if r.URL.Path == "/api/workspace/events" {
+		if q := strings.TrimSpace(r.URL.Query().Get("token")); q != "" {
+			return q
+		}
+	}
 	return ""
 }
 
-func (h *Handler) validateToken(token string) bool {
+func (h *Handler) validateAuthToken(token string) bool {
 	if token == "" {
 		return false
 	}
@@ -264,31 +343,51 @@ func (h *Handler) validateToken(token string) bool {
 			return true
 		}
 	}
-	ok, err := h.store.ValidateToken(token)
+	_, ok, err := h.creds.ValidateToken(token)
 	return err == nil && ok
 }
 
 func (h *Handler) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		token := extractBearer(r)
-		if !h.validateToken(token) {
-			writeJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "valid bearer token required")
+		if !h.validateAuthToken(extractBearer(r)) {
+			writeJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "missing or invalid bearer token")
 			return
 		}
 		next(w, r)
 	}
 }
 
-// ---------- Handlers ----------
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeJSONError(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, map[string]any{
+		"ok":      false,
+		"code":    code,
+		"message": message,
+	})
+}
+
+func (h *Handler) notifyChanged(kind string) {
+	if h.onChanged != nil {
+		h.onChanged(kind)
+	}
+}
+
+// ---------- Health / Session / Pairing / Tokens ----------
 
 func (h *Handler) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"app":          config.AppID,
 		"version":      h.cfg.Version,
+		"mode":         h.cfg.Mode,
 		"instanceId":   h.instanceID,
-		"mode":         string(h.cfg.Mode),
 		"port":         h.port,
-		"requiresAuth": true,
+		"workspaceDir": h.Workspace().Root(),
+		"authRequired": true,
 	})
 }
 
@@ -297,43 +396,41 @@ func (h *Handler) handleAuthVerify(w http.ResponseWriter, _ *http.Request) {
 		"ok":         true,
 		"app":        config.AppID,
 		"version":    h.cfg.Version,
+		"mode":       h.cfg.Mode,
 		"instanceId": h.instanceID,
-		"mode":       string(h.cfg.Mode),
 	})
 }
 
 func (h *Handler) handleLocalSession(w http.ResponseWriter, r *http.Request) {
 	if h.cfg.Mode == config.ModeRemote || h.cfg.LocalSessionToken == "" {
-		writeJSONError(w, http.StatusNotFound, "NOT_AVAILABLE", "local session bootstrap disabled in remote mode")
+		writeJSONError(w, http.StatusForbidden, "LOCAL_ONLY", "local session bootstrap disabled in remote mode")
 		return
 	}
 	if !isLoopbackRemote(r.RemoteAddr) {
-		writeJSONError(w, http.StatusForbidden, "FORBIDDEN", "loopback required")
+		writeJSONError(w, http.StatusForbidden, "LOCAL_ONLY", "loopback requests only")
 		return
 	}
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
-	if strings.HasPrefix(origin, "chrome-extension://") || strings.HasPrefix(origin, "moz-extension://") {
-		writeJSONError(w, http.StatusForbidden, "EXTENSION_MUST_PAIR", "browser extensions must pair to obtain an API token")
-		return
-	}
 	if origin != "" && !isLocalUIOrigin(origin, r.Host) {
-		writeJSONError(w, http.StatusForbidden, "FORBIDDEN_ORIGIN", "origin not allowed for local session")
+		writeJSONError(w, http.StatusForbidden, "FORBIDDEN_ORIGIN", "extension origins must pair via /api/pair/request")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"token":      h.cfg.LocalSessionToken,
-		"instanceId": h.instanceID,
-		"mode":       string(h.cfg.Mode),
+		"token":        h.cfg.LocalSessionToken,
+		"mode":         h.cfg.Mode,
+		"version":      h.cfg.Version,
+		"instanceId":   h.instanceID,
+		"workspaceDir": h.Workspace().Root(),
 	})
 }
 
 func (h *Handler) handlePairRequest(w http.ResponseWriter, r *http.Request) {
 	if h.cfg.Mode == config.ModeRemote {
-		writeJSONError(w, http.StatusForbidden, "REMOTE_PAIR_DISABLED", "use configured API token for remote Studio")
+		writeJSONError(w, http.StatusForbidden, "PAIRING_LOCAL_ONLY", "remote instances use pre-provisioned API tokens")
 		return
 	}
 	if !isLoopbackRemote(r.RemoteAddr) {
-		writeJSONError(w, http.StatusForbidden, "FORBIDDEN", "pairing is only allowed from localhost")
+		writeJSONError(w, http.StatusForbidden, "PAIRING_LOCAL_ONLY", "pairing requires localhost connection")
 		return
 	}
 	var body struct {
@@ -341,18 +438,18 @@ func (h *Handler) handlePairRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
 	req := h.pairs.Create(body.ClientName, r.Header.Get("Origin"))
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"requestId":  req.ID,
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":         req.ID,
 		"code":       req.Code,
 		"status":     req.Status,
-		"expiresAt":  req.ExpiresAt.Format(time.RFC3339),
+		"expiresAt":  req.ExpiresAt,
 		"instanceId": h.instanceID,
 	})
 }
 
 func (h *Handler) handlePairStatus(w http.ResponseWriter, r *http.Request) {
 	if h.cfg.Mode == config.ModeRemote || !isLoopbackRemote(r.RemoteAddr) {
-		writeJSONError(w, http.StatusForbidden, "FORBIDDEN", "local pairing unavailable")
+		writeJSONError(w, http.StatusForbidden, "PAIRING_LOCAL_ONLY", "pairing status is local only")
 		return
 	}
 	id := r.PathValue("id")
@@ -362,8 +459,9 @@ func (h *Handler) handlePairStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := map[string]any{
-		"requestId":  req.ID,
+		"id":         req.ID,
 		"status":     req.Status,
+		"expiresAt":  req.ExpiresAt,
 		"instanceId": h.instanceID,
 	}
 	if token != "" {
@@ -379,38 +477,25 @@ func (h *Handler) handlePairPending(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (h *Handler) handlePairApprove(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	req, err := h.ApprovePair(id)
+	req, err := h.ApprovePair(r.PathValue("id"))
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "PAIR_APPROVE_FAILED", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"requestId": req.ID,
-		"status":    req.Status,
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "request": req})
 }
 
 func (h *Handler) handlePairReject(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	req, err := h.RejectPair(id)
+	req, err := h.RejectPair(r.PathValue("id"))
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "PAIR_REJECT_FAILED", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"requestId": req.ID,
-		"status":    req.Status,
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "request": req})
 }
 
 func (h *Handler) handleListTokens(w http.ResponseWriter, _ *http.Request) {
-	tokens, err := h.store.ListTokens()
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"tokens": tokens})
+	writeJSON(w, http.StatusOK, map[string]any{"tokens": h.creds.ListTokens()})
 }
 
 func (h *Handler) handleCreateToken(w http.ResponseWriter, r *http.Request) {
@@ -418,10 +503,13 @@ func (h *Handler) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		Name  string `json:"name"`
 		Scope string `json:"scope"`
 	}
-	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
-	plain, rec, err := h.store.CreateToken(body.Name, body.Scope)
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON")
+		return
+	}
+	plain, rec, err := h.creds.CreateToken(body.Name, body.Scope)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
+		writeJSONError(w, http.StatusInternalServerError, "TOKEN_CREATE_FAILED", err.Error())
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{
@@ -431,403 +519,780 @@ func (h *Handler) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
-	if err := h.store.RevokeToken(r.PathValue("id")); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
+	if err := h.creds.RevokeToken(r.PathValue("id")); err != nil {
+		if errors.Is(err, credentials.ErrNotFound) {
+			writeJSONError(w, http.StatusNotFound, "NOT_FOUND", "token not found")
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, "TOKEN_REVOKE_FAILED", err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func (h *Handler) handleGetSnapshot(w http.ResponseWriter, _ *http.Request) {
-	sources, err := h.store.ListSources("")
+// ---------- Workspace Info / Events / Reindex / GC ----------
+
+func (h *Handler) handleWorkspaceInfo(w http.ResponseWriter, _ *http.Request) {
+	info, err := h.Workspace().Info()
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
+		writeJSONError(w, http.StatusInternalServerError, "WORKSPACE_INFO_FAILED", err.Error())
 		return
-	}
-	projects, revisions, err := h.store.ListProjectDrafts()
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
-		return
-	}
-	lastProjectID, err := h.store.GetLastActiveProjectID()
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
-		return
-	}
-	var lastProject any = nil
-	if lastProjectID != "" {
-		lastProject = lastProjectID
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"sources":             sources,
-		"projects":            projects,
-		"draftRevisions":      revisions,
-		"lastActiveProjectId": lastProject,
+		"workspaceDir":      info.WorkspaceDir,
+		"projectCount":      info.ProjectCount,
+		"pageCount":         info.PageCount,
+		"sourceCount":       info.SourceCount,
+		"assetCount":        info.AssetCount,
+		"lastActiveProject": h.creds.GetLastActiveProject(),
+		"recentWorkspaces":  h.creds.GetRecentWorkspaces(),
 	})
 }
 
-func (h *Handler) handleListSources(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query().Get("q")
-	sources, err := h.store.ListSources(q)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
+func (h *Handler) handleSwitchWorkspace(w http.ResponseWriter, r *http.Request) {
+	if h.cfg.Mode == config.ModeRemote {
+		writeJSONError(w, http.StatusForbidden, "LOCAL_ONLY", "workspace switching is disabled in remote mode")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"sources": sources})
-}
-
-func (h *Handler) handleCheckAssets(w http.ResponseWriter, r *http.Request) {
-	h.assetMaintenance.RLock()
-	defer h.assetMaintenance.RUnlock()
 	var body struct {
-		Hashes []string `json:"hashes"`
+		Path         string `json:"path"`
+		InitScaffold bool   `json:"initScaffold"`
+		InitGit      bool   `json:"initGit"`
+		Title        string `json:"title"`
+		RemoteURL    string `json:"remoteUrl"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&body); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON")
 		return
 	}
-	missing := make([]string, 0)
-	available := make([]string, 0)
-	seen := make(map[string]struct{}, len(body.Hashes))
-	for _, hash := range body.Hashes {
-		hNorm := strings.ToLower(strings.TrimSpace(hash))
-		if !blob.IsValidHash(hNorm) {
-			continue
-		}
-		if _, dup := seen[hNorm]; dup {
-			continue
-		}
-		seen[hNorm] = struct{}{}
-		if !h.blobs.Has(hNorm) {
-			missing = append(missing, hNorm)
-		} else {
-			available = append(available, hNorm)
-		}
-	}
-	if err := h.store.KeepAssetsAlive(available); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"missing": missing})
-}
 
-func (h *Handler) handlePruneAssets(w http.ResponseWriter, _ *http.Request) {
+	resolvedDir, err := workspace.ExpandAndValidateWorkspaceDir(body.Path)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "INVALID_WORKSPACE_PATH", err.Error())
+		return
+	}
+
 	h.assetMaintenance.Lock()
 	defer h.assetMaintenance.Unlock()
-	removed, err := h.store.PruneAssetsBefore(time.Now().Add(-24*time.Hour), h.blobs.Delete)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "CLEANUP_FAILED", err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"removed": removed})
-}
 
-func (h *Handler) handlePutAsset(w http.ResponseWriter, r *http.Request) {
-	h.assetMaintenance.RLock()
-	defer h.assetMaintenance.RUnlock()
-	hash := strings.ToLower(strings.TrimSpace(r.PathValue("hash")))
-	if !blob.IsValidHash(hash) {
-		writeJSONError(w, http.StatusBadRequest, "INVALID_HASH", "asset hash must be 64-char hex sha256")
-		return
-	}
-	actualHash, size, err := h.blobs.Put(hash, r.Body, maxAssetUploadBytes)
-	if err != nil {
-		if errors.Is(err, blob.ErrHashMismatch) {
-			writeJSONError(w, http.StatusBadRequest, "HASH_MISMATCH", err.Error())
+	if body.InitScaffold {
+		if err := workspace.ScaffoldWorkspaceDir(resolvedDir, body.Title); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "WORKSPACE_INIT_FAILED", err.Error())
 			return
 		}
-		writeJSONError(w, http.StatusBadRequest, "ASSET_UPLOAD_FAILED", err.Error())
+	}
+
+	nextWS, err := workspace.Open(resolvedDir)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "WORKSPACE_OPEN_FAILED", err.Error())
 		return
 	}
-	mimeType := strings.TrimSpace(r.Header.Get("X-Asset-Mime"))
-	if mimeType == "" {
-		mimeType = strings.TrimSpace(r.Header.Get("Content-Type"))
-	}
-	if mimeType == "" {
-		mimeType = "application/octet-stream"
-	}
-	kind := strings.TrimSpace(r.Header.Get("X-Asset-Kind"))
-	if kind == "" {
-		if strings.Contains(mimeType, "svg") {
-			kind = "svg"
-		} else {
-			kind = "image"
+
+	if body.InitGit {
+		if _, gitErr := nextWS.GitInit(body.RemoteURL); gitErr != nil {
+			_ = nextWS.Close()
+			writeJSONError(w, http.StatusBadRequest, "GIT_INIT_FAILED", gitErr.Error())
+			return
 		}
 	}
-	if err := h.store.UpsertAsset(db.AssetMeta{
-		Hash:      actualHash,
-		Kind:      kind,
-		Mime:      mimeType,
-		Size:      size,
-		SourceURL: strings.TrimSpace(r.Header.Get("X-Asset-Source-Url")),
-	}); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
-		return
+
+	h.wsMu.Lock()
+	oldWS := h.ws
+	h.bindWorkspaceLocked(nextWS)
+	h.wsMu.Unlock()
+
+	if oldWS != nil && oldWS != nextWS {
+		_ = oldWS.Close()
 	}
+
+	_ = h.creds.SetActiveWorkspace(nextWS.Root())
+	_ = h.creds.SetLastActiveProject("")
+
+	h.broadcastEvent(workspace.WorkspaceEvent{
+		Kind:      "workspace-switched",
+		Paths:     []string{nextWS.Root()},
+		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+	})
+	h.notifyChanged("workspace-switched")
+
+	info, _ := nextWS.Info()
+	gitStatus, _ := nextWS.GitStatus()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"hash": actualHash,
-		"size": size,
-		"url":  "/api/assets/" + actualHash,
+		"ok":               true,
+		"workspaceDir":     info.WorkspaceDir,
+		"projectCount":     info.ProjectCount,
+		"pageCount":        info.PageCount,
+		"sourceCount":      info.SourceCount,
+		"assetCount":       info.AssetCount,
+		"recentWorkspaces": h.creds.GetRecentWorkspaces(),
+		"git":              gitStatus,
 	})
 }
 
-func (h *Handler) handleGetAsset(w http.ResponseWriter, r *http.Request) {
-	h.assetMaintenance.RLock()
-	defer h.assetMaintenance.RUnlock()
-	// In remote mode, allow Bearer header OR ?token= for <img> tags.
+func (h *Handler) handlePickWorkspaceDirectory(w http.ResponseWriter, r *http.Request) {
+	if h.cfg.Mode == config.ModeRemote || !isLoopbackRemote(r.RemoteAddr) {
+		writeJSONError(w, http.StatusForbidden, "LOCAL_ONLY", "directory picker is only available in local/desktop mode")
+		return
+	}
+	res, err := workspace.PickLocalDirectory(r.Context(), "选择或新建 Refolio 工作区文件夹")
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "PICK_DIRECTORY_FAILED", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"path":      res.Path,
+		"cancelled": res.Cancelled,
+	})
+}
+
+func (h *Handler) handleGitStatus(w http.ResponseWriter, _ *http.Request) {
+	status, err := h.Workspace().GitStatus()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "GIT_STATUS_FAILED", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (h *Handler) handleGitInit(w http.ResponseWriter, r *http.Request) {
 	if h.cfg.Mode == config.ModeRemote {
-		token := extractBearer(r)
-		if token == "" {
-			token = strings.TrimSpace(r.URL.Query().Get("token"))
-		}
-		if !h.validateToken(token) {
-			writeJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "valid token required")
-			return
-		}
-	}
-
-	hash := strings.ToLower(strings.TrimSpace(r.PathValue("hash")))
-	if !blob.IsValidHash(hash) {
-		writeJSONError(w, http.StatusBadRequest, "INVALID_HASH", "invalid asset hash")
+		writeJSONError(w, http.StatusForbidden, "LOCAL_ONLY", "git operations are disabled in remote mode")
 		return
 	}
-	f, size, err := h.blobs.Open(hash)
+	var body struct {
+		RemoteURL string `json:"remoteUrl"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&body)
+	status, err := h.Workspace().GitInit(body.RemoteURL)
 	if err != nil {
-		if errors.Is(err, blob.ErrNotFound) {
-			writeJSONError(w, http.StatusNotFound, "ASSET_NOT_FOUND", "asset not found")
-			return
-		}
-		writeJSONError(w, http.StatusInternalServerError, "BLOB_ERROR", err.Error())
+		writeJSONError(w, http.StatusBadRequest, "GIT_INIT_FAILED", err.Error())
 		return
 	}
-	defer f.Close()
-
-	mimeType := "application/octet-stream"
-	if meta, err := h.store.GetAsset(hash); err == nil && meta.Mime != "" {
-		mimeType = meta.Mime
-	}
-	w.Header().Set("Content-Type", mimeType)
-	w.Header().Set("Content-Length", fmt.Sprintf("%d", size))
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, f)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": status})
 }
 
-func (h *Handler) handleUpsertSources(w http.ResponseWriter, r *http.Request) {
-	h.assetMaintenance.RLock()
-	defer h.assetMaintenance.RUnlock()
+func (h *Handler) handleGitSetRemote(w http.ResponseWriter, r *http.Request) {
+	if h.cfg.Mode == config.ModeRemote {
+		writeJSONError(w, http.StatusForbidden, "LOCAL_ONLY", "git operations are disabled in remote mode")
+		return
+	}
 	var body struct {
-		Sources []json.RawMessage `json:"sources"`
+		RemoteURL string `json:"remoteUrl"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<20)).Decode(&body); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON")
 		return
 	}
-	ids, err := h.store.UpsertSources(body.Sources)
+	status, err := h.Workspace().GitSetRemote(body.RemoteURL)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "UPSERT_SOURCES_FAILED", err.Error())
+		writeJSONError(w, http.StatusBadRequest, "GIT_REMOTE_FAILED", err.Error())
 		return
 	}
-	if h.onChanged != nil {
-		h.onChanged("sources")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": status})
+}
+
+func (h *Handler) handleGitCommit(w http.ResponseWriter, r *http.Request) {
+	if h.cfg.Mode == config.ModeRemote {
+		writeJSONError(w, http.StatusForbidden, "LOCAL_ONLY", "git operations are disabled in remote mode")
+		return
+	}
+	var body struct {
+		Message string `json:"message"`
+		Push    bool   `json:"push"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON")
+		return
+	}
+	res, err := h.Workspace().GitCommit(body.Message, body.Push)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"ok":        false,
+			"code":      "GIT_COMMIT_FAILED",
+			"message":   err.Error(),
+			"committed": res.Committed,
+			"pushed":    res.Pushed,
+			"status":    res.Status,
+		})
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":    true,
-		"count": len(ids),
-		"ids":   ids,
+		"ok":        true,
+		"committed": res.Committed,
+		"pushed":    res.Pushed,
+		"commit":    res.Commit,
+		"message":   res.Message,
+		"status":    res.Status,
 	})
 }
 
-func (h *Handler) handleDeleteSource(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if err := h.store.DeleteSource(id); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
+func (h *Handler) handleGitPush(w http.ResponseWriter, _ *http.Request) {
+	if h.cfg.Mode == config.ModeRemote {
+		writeJSONError(w, http.StatusForbidden, "LOCAL_ONLY", "git operations are disabled in remote mode")
 		return
 	}
-	if h.onChanged != nil {
-		h.onChanged("sources")
+	res, err := h.Workspace().GitPush()
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "GIT_PUSH_FAILED", err.Error())
+		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"pushed": res.Pushed,
+		"output": res.Output,
+		"status": res.Status,
+	})
 }
+
+func (h *Handler) handleWorkspaceEvents(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeJSONError(w, http.StatusInternalServerError, "SSE_UNSUPPORTED", "streaming unsupported")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+
+	_, _ = fmt.Fprintf(w, "event: ready\ndata: {\"workspaceDir\":%q}\n\n", h.Workspace().Root())
+	flusher.Flush()
+
+	ch := make(chan workspace.WorkspaceEvent, 16)
+	unsub := h.subscribeEvents(func(ev workspace.WorkspaceEvent) {
+		select {
+		case ch <- ev:
+		default:
+		}
+	})
+	defer unsub()
+
+	keepalive := time.NewTicker(25 * time.Second)
+	defer keepalive.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case ev := <-ch:
+			payload, _ := json.Marshal(ev)
+			_, _ = fmt.Fprintf(w, "event: workspace-changed\ndata: %s\n\n", payload)
+			flusher.Flush()
+		case <-keepalive.C:
+			_, _ = fmt.Fprint(w, ": ping\n\n")
+			flusher.Flush()
+		}
+	}
+}
+
+func (h *Handler) handleWorkspaceReindex(w http.ResponseWriter, _ *http.Request) {
+	ws := h.Workspace()
+	if err := ws.RebuildIndex(); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "REINDEX_FAILED", err.Error())
+		return
+	}
+	info, _ := ws.Info()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "info": info})
+}
+
+func (h *Handler) handleWorkspaceGC(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		DryRun bool `json:"dryRun"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+
+	h.assetMaintenance.Lock()
+	defer h.assetMaintenance.Unlock()
+
+	res, err := h.Workspace().GCAssets(body.DryRun)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "GC_FAILED", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"totalAssets":     res.TotalAssets,
+		"referencedCount": res.ReferencedCount,
+		"orphanedAssets":  res.OrphanedAssets,
+		"deletedAssets":   res.DeletedAssets,
+		"deletedCount":    len(res.DeletedAssets),
+	})
+}
+
+// ---------- Site Config (refolio.yaml) ----------
+
+func (h *Handler) handleGetSiteConfig(w http.ResponseWriter, _ *http.Request) {
+	cfg, rawYAML, err := h.Workspace().ReadSiteConfig()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "SITE_CONFIG_READ_FAILED", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"config":  cfg,
+		"rawYaml": rawYAML,
+	})
+}
+
+func (h *Handler) handleSetSiteConfig(w http.ResponseWriter, r *http.Request) {
+	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "failed to read body")
+		return
+	}
+	var envelope struct {
+		RawYAML string                `json:"rawYaml"`
+		Config  *workspace.SiteConfig `json:"config"`
+	}
+	if err := json.Unmarshal(rawBody, &envelope); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON")
+		return
+	}
+
+	ws := h.Workspace()
+	var saved workspace.SiteConfig
+	if strings.TrimSpace(envelope.RawYAML) != "" {
+		saved, err = ws.WriteSiteConfigYAML(envelope.RawYAML)
+	} else if envelope.Config != nil {
+		saved, err = ws.WriteSiteConfig(*envelope.Config)
+	} else {
+		var direct workspace.SiteConfig
+		if err := json.Unmarshal(rawBody, &direct); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid site config")
+			return
+		}
+		saved, err = ws.WriteSiteConfig(direct)
+	}
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "SITE_CONFIG_WRITE_FAILED", err.Error())
+		return
+	}
+	h.notifyChanged("site-config")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "config": saved})
+}
+
+// ---------- Projects / Pages / Widgets ----------
 
 func (h *Handler) handleListProjects(w http.ResponseWriter, _ *http.Request) {
-	projects, err := h.store.ListProjects()
+	projects, err := h.Workspace().ListProjects()
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
+		writeJSONError(w, http.StatusInternalServerError, "PROJECTS_LIST_FAILED", err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"projects": projects})
 }
 
-func (h *Handler) handleUpsertProject(w http.ResponseWriter, r *http.Request) {
-	h.assetMaintenance.RLock()
-	defer h.assetMaintenance.RUnlock()
-	id := r.PathValue("id")
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+func (h *Handler) handleGetProject(w http.ResponseWriter, r *http.Request) {
+	detail, err := h.Workspace().GetProject(r.PathValue("slug"))
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "READ_BODY_FAILED", err.Error())
+		if errors.Is(err, workspace.ErrNotFound) {
+			writeJSONError(w, http.StatusNotFound, "NOT_FOUND", "project not found")
+			return
+		}
+		if errors.Is(err, workspace.ErrInvalidPath) {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_SLUG", err.Error())
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, "PROJECT_READ_FAILED", err.Error())
 		return
 	}
-	expected, ok := projectDraftPrecondition(w, r)
-	if !ok {
+	writeJSON(w, http.StatusOK, detail)
+}
+
+func (h *Handler) handleSaveProject(w http.ResponseWriter, r *http.Request) {
+	var cfg workspace.ProjectConfig
+	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&cfg); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid project config JSON")
 		return
 	}
-	revision, err := h.store.SaveProjectDraft(id, json.RawMessage(raw), expected)
+	detail, err := h.Workspace().SaveProjectConfig(r.PathValue("slug"), cfg)
 	if err != nil {
-		writeProjectError(w, err)
+		if errors.Is(err, workspace.ErrInvalidPath) {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_SLUG", err.Error())
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, "PROJECT_WRITE_FAILED", err.Error())
 		return
 	}
-	if h.onChanged != nil {
-		h.onChanged("projects")
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "draftRevision": revision})
+	h.notifyChanged("project")
+	writeJSON(w, http.StatusOK, detail)
 }
 
 func (h *Handler) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if err := h.store.DeleteProject(id); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
+	if err := h.Workspace().DeleteProject(r.PathValue("slug")); err != nil {
+		if errors.Is(err, workspace.ErrNotFound) {
+			writeJSONError(w, http.StatusNotFound, "NOT_FOUND", "project not found")
+			return
+		}
+		if errors.Is(err, workspace.ErrInvalidPath) {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_SLUG", err.Error())
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, "PROJECT_DELETE_FAILED", err.Error())
 		return
 	}
-	if h.onChanged != nil {
-		h.onChanged("projects")
+	h.notifyChanged("project")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (h *Handler) handleGetPage(w http.ResponseWriter, r *http.Request) {
+	doc, err := h.Workspace().GetPage(r.PathValue("slug"), r.PathValue("pageSlug"))
+	if err != nil {
+		if errors.Is(err, workspace.ErrNotFound) {
+			writeJSONError(w, http.StatusNotFound, "NOT_FOUND", "page not found")
+			return
+		}
+		if errors.Is(err, workspace.ErrInvalidPath) {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_SLUG", err.Error())
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, "PAGE_READ_FAILED", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, doc)
+}
+
+func (h *Handler) handlePutPage(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		RawMDX string `json:"rawMdx"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<20)).Decode(&body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON")
+		return
+	}
+	doc, err := h.Workspace().PutPage(r.PathValue("slug"), r.PathValue("pageSlug"), body.RawMDX)
+	if err != nil {
+		if errors.Is(err, workspace.ErrInvalidPath) {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_SLUG", err.Error())
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, "PAGE_WRITE_FAILED", err.Error())
+		return
+	}
+	h.notifyChanged("page")
+	writeJSON(w, http.StatusOK, doc)
+}
+
+func (h *Handler) handleDeletePage(w http.ResponseWriter, r *http.Request) {
+	if err := h.Workspace().DeletePage(r.PathValue("slug"), r.PathValue("pageSlug")); err != nil {
+		if errors.Is(err, workspace.ErrNotFound) {
+			writeJSONError(w, http.StatusNotFound, "NOT_FOUND", "page not found")
+			return
+		}
+		if errors.Is(err, workspace.ErrInvalidPath) {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_SLUG", err.Error())
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, "PAGE_DELETE_FAILED", err.Error())
+		return
+	}
+	h.notifyChanged("page")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (h *Handler) handleGetWidget(w http.ResponseWriter, r *http.Request) {
+	raw, err := h.Workspace().GetWidget(r.PathValue("slug"), r.PathValue("widgetId"))
+	if err != nil {
+		if errors.Is(err, workspace.ErrNotFound) {
+			writeJSONError(w, http.StatusNotFound, "NOT_FOUND", "widget not found")
+			return
+		}
+		if errors.Is(err, workspace.ErrInvalidPath) {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_ID", err.Error())
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, "WIDGET_READ_FAILED", err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+func (h *Handler) handlePutWidget(w http.ResponseWriter, r *http.Request) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 16<<20))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "failed to read widget body")
+		return
+	}
+	if err := h.Workspace().PutWidget(r.PathValue("slug"), r.PathValue("widgetId"), json.RawMessage(raw)); err != nil {
+		if errors.Is(err, workspace.ErrInvalidPath) {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_ID", err.Error())
+			return
+		}
+		writeJSONError(w, http.StatusBadRequest, "WIDGET_WRITE_FAILED", err.Error())
+		return
+	}
+	h.notifyChanged("widget")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (h *Handler) handleDeleteWidget(w http.ResponseWriter, r *http.Request) {
+	if err := h.Workspace().DeleteWidget(r.PathValue("slug"), r.PathValue("widgetId")); err != nil {
+		if errors.Is(err, workspace.ErrNotFound) {
+			writeJSONError(w, http.StatusNotFound, "NOT_FOUND", "widget not found")
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, "WIDGET_DELETE_FAILED", err.Error())
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// ---------- Sources & Assets (Chrome Plugin Ingest + Studio) ----------
+
+func (h *Handler) handleListSources(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	includePayload := r.URL.Query().Get("includePayload") == "1" || r.URL.Query().Get("includePayload") == "true"
+	sources, err := h.Workspace().ListSources(q, includePayload)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "SOURCES_LIST_FAILED", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sources": sources})
+}
+
+func (h *Handler) handleGetSource(w http.ResponseWriter, r *http.Request) {
+	src, err := h.Workspace().GetSource(r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, workspace.ErrNotFound) {
+			writeJSONError(w, http.StatusNotFound, "NOT_FOUND", "source not found")
+			return
+		}
+		if errors.Is(err, workspace.ErrInvalidPath) {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_ID", err.Error())
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, "SOURCE_READ_FAILED", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, src)
+}
+
+func (h *Handler) handleCheckAssets(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Hashes []string `json:"hashes"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON")
+		return
+	}
+	existsMap := h.Workspace().HasAssets(body.Hashes)
+	missing := make([]string, 0)
+	existing := make([]string, 0)
+	for _, hash := range body.Hashes {
+		if existsMap[hash] {
+			existing = append(existing, hash)
+		} else {
+			missing = append(missing, hash)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"existing": existing,
+		"missing":  missing,
+	})
+}
+
+func (h *Handler) handleUpsertSources(w http.ResponseWriter, r *http.Request) {
+	h.assetMaintenance.RLock()
+	defer h.assetMaintenance.RUnlock()
+
+	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 64<<20))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "failed to read body")
+		return
+	}
+
+	var envelope struct {
+		Sources []json.RawMessage `json:"sources"`
+		Source  json.RawMessage   `json:"source"`
+	}
+	if err := json.Unmarshal(rawBody, &envelope); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON")
+		return
+	}
+
+	payloads := envelope.Sources
+	if len(payloads) == 0 && len(envelope.Source) > 0 {
+		payloads = []json.RawMessage{envelope.Source}
+	}
+	if len(payloads) == 0 {
+		writeJSONError(w, http.StatusBadRequest, "EMPTY_SOURCES", "no sources provided")
+		return
+	}
+
+	ids, err := h.Workspace().UpsertSources(payloads)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "SOURCES_UPSERT_FAILED", err.Error())
+		return
+	}
+	h.notifyChanged("sources")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"ids":   ids,
+		"count": len(ids),
+	})
+}
+
+func (h *Handler) handleDeleteSource(w http.ResponseWriter, r *http.Request) {
+	if err := h.Workspace().DeleteSource(r.PathValue("id")); err != nil {
+		if errors.Is(err, workspace.ErrNotFound) {
+			writeJSONError(w, http.StatusNotFound, "NOT_FOUND", "source not found")
+			return
+		}
+		if errors.Is(err, workspace.ErrInvalidPath) {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_ID", err.Error())
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, "SOURCE_DELETE_FAILED", err.Error())
+		return
+	}
+	h.notifyChanged("sources")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (h *Handler) handlePutAsset(w http.ResponseWriter, r *http.Request) {
+	h.assetMaintenance.RLock()
+	defer h.assetMaintenance.RUnlock()
+
+	expectedHash := strings.TrimSpace(r.PathValue("hash"))
+	mimeType := strings.TrimSpace(r.Header.Get("X-Asset-Mime"))
+	if mimeType == "" {
+		mimeType = strings.TrimSpace(r.Header.Get("Content-Type"))
+	}
+
+	info, err := h.Workspace().PutAsset(expectedHash, mimeType, r.Body, maxAssetUploadBytes)
+	if err != nil {
+		switch {
+		case errors.Is(err, workspace.ErrHashMismatch):
+			writeJSONError(w, http.StatusBadRequest, "HASH_MISMATCH", err.Error())
+		case errors.Is(err, workspace.ErrTooLarge):
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "ASSET_TOO_LARGE", err.Error())
+		case errors.Is(err, workspace.ErrInvalidPath):
+			writeJSONError(w, http.StatusBadRequest, "INVALID_HASH", err.Error())
+		default:
+			writeJSONError(w, http.StatusInternalServerError, "ASSET_WRITE_FAILED", err.Error())
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"hash":     info.Hash,
+		"filename": info.Filename,
+		"path":     info.Path,
+		"mime":     info.Mime,
+		"size":     info.Size,
+	})
+}
+
+func (h *Handler) handleGetAsset(w http.ResponseWriter, r *http.Request) {
+	if h.cfg.Mode == config.ModeRemote {
+		if !h.validateAuthToken(extractBearer(r)) {
+			writeJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "bearer token required in remote mode")
+			return
+		}
+	}
+	reader, size, mimeType, err := h.Workspace().OpenAsset(r.PathValue("hash"))
+	if err != nil {
+		if errors.Is(err, workspace.ErrNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSONError(w, http.StatusBadRequest, "INVALID_ASSET", err.Error())
+		return
+	}
+	defer reader.Close()
+
+	w.Header().Set("Content-Type", mimeType)
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if size >= 0 {
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", size))
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, reader)
+}
+
+// ---------- Preferences / ZIP Export / Site Publish ----------
+
 func (h *Handler) handleSetLastActiveProject(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ProjectID *string `json:"projectId"`
+		ProjectID string `json:"projectId"`
+		Slug      string `json:"slug"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		writeJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON")
 		return
 	}
-	val := ""
-	if body.ProjectID != nil {
-		val = *body.ProjectID
+	target := strings.TrimSpace(body.Slug)
+	if target == "" {
+		target = strings.TrimSpace(body.ProjectID)
 	}
-	if err := h.store.SetLastActiveProjectID(val); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
+	if err := h.creds.SetLastActiveProject(target); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "STATE_SAVE_FAILED", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "slug": target})
 }
 
 func (h *Handler) handleExportZip(w http.ResponseWriter, r *http.Request) {
 	h.assetMaintenance.RLock()
 	defer h.assetMaintenance.RUnlock()
+
 	var req exportzip.PackRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<20)).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		writeJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid ZIP pack request")
 		return
 	}
 	filename := strings.TrimSpace(req.Filename)
 	if filename == "" {
-		filename = "studio-export.zip"
+		filename = "refolio-export.zip"
 	}
-	for _, asset := range req.AssetRefs {
-		if !h.blobs.Has(asset.AssetHash) {
-			writeJSONError(w, http.StatusUnprocessableEntity, "MISSING_ASSET", "export asset is unavailable")
-			return
-		}
+	filename = filepath.Base(filename)
+	if !strings.HasSuffix(strings.ToLower(filename), ".zip") {
+		filename += ".zip"
 	}
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
-	w.WriteHeader(http.StatusOK)
-	_ = exportzip.WriteZip(w, req, h.blobs)
-}
-
-func (h *Handler) sitePreviewPath() string {
-	if h.cfg.Mode == config.ModeRemote {
-		return "/"
+	if err := exportzip.WriteZip(w, req, h.Workspace()); err != nil {
+		// Headers may already be sent; best-effort error if nothing written yet.
+		_ = err
 	}
-	return "/site/"
-}
-
-func (h *Handler) handleGetSiteConfig(w http.ResponseWriter, _ *http.Request) {
-	raw, err := h.store.GetMeta("site_config")
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
-		return
-	}
-	if strings.TrimSpace(raw) == "" {
-		writeJSON(w, http.StatusOK, map[string]any{"config": nil})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"config": json.RawMessage(raw)})
-}
-
-func (h *Handler) handleSetSiteConfig(w http.ResponseWriter, r *http.Request) {
-	const maxSiteConfigBytes = 8 << 20
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxSiteConfigBytes))
-	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "SITE_CONFIG_TOO_LARGE", "site configuration is too large")
-			return
-		}
-		writeJSONError(w, http.StatusBadRequest, "READ_BODY_FAILED", err.Error())
-		return
-	}
-	var parsed map[string]any
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
-		return
-	}
-	if err := h.store.SetMeta("site_config", string(raw)); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "config": json.RawMessage(raw)})
 }
 
 func (h *Handler) handleGetSiteStatus(w http.ResponseWriter, _ *http.Request) {
-	status := sitepublish.Status(h.publishedDir, h.sitePreviewPath())
-	writeJSON(w, http.StatusOK, status)
+	previewPath := "/site/"
+	if h.cfg.Mode == config.ModeRemote {
+		previewPath = "/"
+	}
+	writeJSON(w, http.StatusOK, sitepublish.Status(h.PublishedDir(), previewPath))
 }
 
 func (h *Handler) handlePublishSite(w http.ResponseWriter, r *http.Request) {
 	h.assetMaintenance.RLock()
 	defer h.assetMaintenance.RUnlock()
-	if h.publishedDir == "" {
-		writeJSONError(w, http.StatusInternalServerError, "PUBLISH_DIR_UNCONFIGURED", "published directory is not configured")
-		return
-	}
+
 	var req sitepublish.PublishRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 128<<20)).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		writeJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid publish request")
 		return
 	}
-	written, err := sitepublish.Publish(h.publishedDir, req, h.blobs)
+	publishedDir := h.PublishedDir()
+	written, err := sitepublish.Publish(publishedDir, req, h.Workspace())
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "PUBLISH_FAILED", err.Error())
 		return
 	}
-	status := sitepublish.Status(h.publishedDir, h.sitePreviewPath())
-	if status.FileCount == 0 {
-		status.FileCount = written
+	previewPath := "/site/"
+	if h.cfg.Mode == config.ModeRemote {
+		previewPath = "/"
 	}
-	if h.onChanged != nil {
-		h.onChanged("site")
-	}
+	status := sitepublish.Status(publishedDir, previewPath)
+	h.notifyChanged("site-published")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":     true,
-		"status": status,
-	})
-}
-
-func writeJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
-}
-
-func writeJSONError(w http.ResponseWriter, status int, code, message string) {
-	writeJSON(w, status, map[string]any{
-		"ok":        false,
-		"errorCode": code,
-		"message":   message,
+		"ok":          true,
+		"written":     written,
+		"status":      status,
+		"previewPath": previewPath,
 	})
 }

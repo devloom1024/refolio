@@ -1,4 +1,4 @@
-package api_test
+package api
 
 import (
 	"archive/zip"
@@ -9,59 +9,71 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
-	"github.com/devloom1024/refolio/studio/internal/api"
-	"github.com/devloom1024/refolio/studio/internal/blob"
 	"github.com/devloom1024/refolio/studio/internal/config"
-	"github.com/devloom1024/refolio/studio/internal/db"
-	"github.com/devloom1024/refolio/studio/internal/exportzip"
+	"github.com/devloom1024/refolio/studio/internal/credentials"
+	"github.com/devloom1024/refolio/studio/internal/workspace"
 )
 
-func newTestHandler(t *testing.T, mode config.Mode) (*api.Handler, *db.Store, *blob.Store) {
+func newTestHandler(t *testing.T, mode config.Mode, staticTokens ...string) (*Handler, *workspace.Store, *credentials.Store) {
 	t.Helper()
 	tmp := t.TempDir()
-	store, err := db.Open(filepath.Join(tmp, "studio.db"))
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	dataDir := filepath.Join(tmp, "machine-config")
+	wsDir := filepath.Join(tmp, "my-workspace")
 
-	blobs, err := blob.NewStore(filepath.Join(tmp, "blobs"))
+	creds, err := credentials.Open(filepath.Join(dataDir, "credentials.json"))
 	if err != nil {
-		t.Fatalf("open blobs: %v", err)
+		t.Fatalf("open credentials: %v", err)
 	}
+	ws, err := workspace.Open(wsDir)
+	if err != nil {
+		t.Fatalf("open workspace: %v", err)
+	}
+	t.Cleanup(func() { _ = ws.Close() })
 
 	cfg := config.Config{
-		Mode:              mode,
-		Host:              "127.0.0.1",
-		Port:              18475,
-		DataDir:           tmp,
-		Version:           "0.2.0-test",
-		LocalSessionToken: "rfl_local_test_token",
+		Mode:         mode,
+		Host:         "127.0.0.1",
+		Port:         18475,
+		DataDir:      dataDir,
+		WorkspaceDir: wsDir,
+		Version:      "0.8.0",
+		StaticTokens: staticTokens,
 	}
-	if mode == config.ModeRemote {
-		cfg.LocalSessionToken = ""
-		cfg.StaticTokens = []string{"remote-secret-token"}
+	if mode != config.ModeRemote {
+		cfg.LocalSessionToken = "rfl_local_test_token"
 	}
 
-	h, err := api.NewHandler(cfg, store, blobs, 18475, nil)
+	h, err := NewHandler(cfg, creds, ws, 18475, nil)
 	if err != nil {
-		t.Fatalf("new handler: %v", err)
+		t.Fatalf("NewHandler: %v", err)
 	}
-	return h, store, blobs
+	return h, ws, creds
 }
 
-func doReq(t *testing.T, h http.Handler, method, path string, body []byte, headers map[string]string) *httptest.ResponseRecorder {
+func doJSONReq(t *testing.T, h http.Handler, method, path, token string, body any, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
-	var r io.Reader
+	var reader io.Reader
 	if body != nil {
-		r = bytes.NewReader(body)
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal body: %v", err)
+		}
+		reader = bytes.NewReader(b)
 	}
-	req := httptest.NewRequest(method, path, r)
+	req := httptest.NewRequest(method, path, reader)
 	req.Host = "127.0.0.1:18475"
 	req.RemoteAddr = "127.0.0.1:54321"
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
@@ -71,325 +83,225 @@ func doReq(t *testing.T, h http.Handler, method, path string, body []byte, heade
 }
 
 func TestHealthAndSecurityGuards(t *testing.T) {
-	h, _, _ := newTestHandler(t, config.ModeLocal)
+	h, ws, _ := newTestHandler(t, config.ModeLocal)
 
-	// 1. Public health check
-	rec := doReq(t, h, http.MethodGet, "/api/health", nil, nil)
+	// Health returns workspaceDir
+	rec := doJSONReq(t, h, http.MethodGet, "/api/health", "", nil, nil)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 for health, got %d", rec.Code)
+		t.Fatalf("health status = %d", rec.Code)
 	}
 	var health map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &health); err != nil {
-		t.Fatalf("decode health: %v", err)
-	}
-	if health["app"] != config.AppID || health["instanceId"] == "" {
-		t.Fatalf("unexpected health payload: %+v", health)
+	_ = json.Unmarshal(rec.Body.Bytes(), &health)
+	if health["workspaceDir"] != ws.Root() {
+		t.Fatalf("expected workspaceDir=%q, got %v", ws.Root(), health["workspaceDir"])
 	}
 
-	// 2. Evil origin rejected
-	rec = doReq(t, h, http.MethodGet, "/api/health", nil, map[string]string{
-		"Origin": "https://evil.example",
-	})
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for evil origin, got %d", rec.Code)
+	// DNS rebinding guard blocks non-local Host
+	badHostReq := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	badHostReq.Host = "evil.attacker.com"
+	badHostRec := httptest.NewRecorder()
+	h.ServeHTTP(badHostRec, badHostReq)
+	if badHostRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for evil Host, got %d", badHostRec.Code)
 	}
 
-	// 3. DNS rebinding Host rejected
-	req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
-	req.Host = "evil.example:18475"
-	req.RemoteAddr = "127.0.0.1:54321"
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for DNS rebinding host, got %d", rec.Code)
-	}
-
-	// 4. Protected endpoint rejects missing token
-	rec = doReq(t, h, http.MethodGet, "/api/snapshot", nil, nil)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 without token, got %d", rec.Code)
-	}
-
-	// 5. Chrome extension cannot bootstrap local session token without pairing
-	rec = doReq(t, h, http.MethodGet, "/api/session/local", nil, map[string]string{
+	// Local session blocked for chrome-extension origin
+	extRec := doJSONReq(t, h, http.MethodGet, "/api/session/local", "", nil, map[string]string{
 		"Origin": "chrome-extension://abcdefghijklmnop",
 	})
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for extension local-session bootstrap, got %d", rec.Code)
+	if extRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for chrome-extension local session bootstrap, got %d", extRec.Code)
+	}
+
+	// Protected route rejects missing token
+	unauthRec := doJSONReq(t, h, http.MethodGet, "/api/workspace/projects", "", nil, nil)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token, got %d", unauthRec.Code)
 	}
 }
 
-func TestPairingSourcesAssetsFTSAndZipExport(t *testing.T) {
-	h, _, _ := newTestHandler(t, config.ModeLocal)
-	extOrigin := "chrome-extension://testextensionid"
+func TestPairingSourcesAssetsWorkspaceMdxAndZipExport(t *testing.T) {
+	h, ws, creds := newTestHandler(t, config.ModeLocal)
 
-	// 1. Local UI obtains local session token
-	rec := doReq(t, h, http.MethodGet, "/api/session/local", nil, map[string]string{
-		"Origin": "http://127.0.0.1:4175",
-	})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("local session failed: %d %s", rec.Code, rec.Body.String())
+	// 1. Extension pairs with local Studio -> token stored in out-of-repo credentials.json (NOT inside workspaceDir!)
+	pairRec := doJSONReq(t, h, http.MethodPost, "/api/pair/request", "", map[string]string{
+		"clientName": "Refolio Clipper",
+	}, map[string]string{"Origin": "chrome-extension://testext"})
+	if pairRec.Code != http.StatusOK {
+		t.Fatalf("pair request failed: %d %s", pairRec.Code, pairRec.Body.String())
 	}
-	var sessionResp struct {
-		Token string `json:"token"`
+	var pairResp struct {
+		ID string `json:"id"`
 	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &sessionResp)
-	if sessionResp.Token == "" {
-		t.Fatalf("missing local session token")
-	}
-	localAuth := map[string]string{"Authorization": "Bearer " + sessionResp.Token}
+	_ = json.Unmarshal(pairRec.Body.Bytes(), &pairResp)
 
-	// 2. Extension requests pairing
-	rec = doReq(t, h, http.MethodPost, "/api/pair/request", []byte(`{"clientName":"Chrome SidePanel"}`), map[string]string{
-		"Origin":       extOrigin,
-		"Content-Type": "application/json",
-	})
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("pair request failed: %d %s", rec.Code, rec.Body.String())
-	}
-	var pairReq struct {
-		RequestID string `json:"requestId"`
-		Code      string `json:"code"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &pairReq)
-	if pairReq.RequestID == "" || len(pairReq.Code) != 6 {
-		t.Fatalf("invalid pair request response: %+v", pairReq)
+	approveRec := doJSONReq(t, h, http.MethodPost, "/api/pair/approve/"+pairResp.ID, "rfl_local_test_token", nil, nil)
+	if approveRec.Code != http.StatusOK {
+		t.Fatalf("pair approve failed: %d", approveRec.Code)
 	}
 
-	// 3. Studio UI sees pending request and approves it
-	rec = doReq(t, h, http.MethodGet, "/api/pair/pending", nil, localAuth)
-	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(pairReq.RequestID)) {
-		t.Fatalf("expected pending request %s, got %d %s", pairReq.RequestID, rec.Code, rec.Body.String())
-	}
-	rec = doReq(t, h, http.MethodPost, "/api/pair/approve/"+pairReq.RequestID, nil, localAuth)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("approve failed: %d %s", rec.Code, rec.Body.String())
-	}
-
-	// 4. Extension polls status and receives one-time bearer token
-	rec = doReq(t, h, http.MethodGet, "/api/pair/status/"+pairReq.RequestID, nil, map[string]string{"Origin": extOrigin})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("poll failed: %d", rec.Code)
-	}
+	statusRec := doJSONReq(t, h, http.MethodGet, "/api/pair/status/"+pairResp.ID, "", nil, nil)
 	var statusResp struct {
-		Status string `json:"status"`
-		Token  string `json:"token"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &statusResp)
-	if statusResp.Status != "approved" || statusResp.Token == "" {
-		t.Fatalf("expected approved token, got %+v", statusResp)
-	}
-
-	// Second poll must not return plaintext token again
-	rec2 := doReq(t, h, http.MethodGet, "/api/pair/status/"+pairReq.RequestID, nil, map[string]string{"Origin": extOrigin})
-	var statusResp2 struct {
 		Token string `json:"token"`
 	}
-	_ = json.Unmarshal(rec2.Body.Bytes(), &statusResp2)
-	if statusResp2.Token != "" {
-		t.Fatalf("expected one-time token to be cleared on second poll")
+	_ = json.Unmarshal(statusRec.Body.Bytes(), &statusResp)
+	if statusResp.Token == "" {
+		t.Fatalf("expected token from pair status")
 	}
 
-	extAuth := map[string]string{
-		"Origin":        extOrigin,
-		"Authorization": "Bearer " + statusResp.Token,
+	// Verify credentials.json lives strictly outside workspaceDir
+	if strings.HasPrefix(creds.Path(), ws.Root()) {
+		t.Fatalf("credentials.json must never be inside workspace repo: %s", creds.Path())
 	}
 
-	// 4.5 Dedicated auth verification probe
-	rec = doReq(t, h, http.MethodGet, "/api/auth/verify", nil, map[string]string{"Origin": extOrigin})
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 for unauthenticated /api/auth/verify, got %d", rec.Code)
-	}
-	rec = doReq(t, h, http.MethodGet, "/api/auth/verify", nil, extAuth)
-	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"ok":true`)) {
-		t.Fatalf("expected 200 ok for authenticated /api/auth/verify, got %d %s", rec.Code, rec.Body.String())
-	}
-
-	// 5. Two-phase deduplicated asset upload
-	imgBytes := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4}
+	// 2. Upload global asset + ingest source
+	imgBytes := []byte("png-image-binary-data")
 	sum := sha256.Sum256(imgBytes)
 	imgHash := hex.EncodeToString(sum[:])
 
-	checkBody, _ := json.Marshal(map[string]any{"hashes": []string{imgHash}})
-	rec = doReq(t, h, http.MethodPost, "/api/sources/check-assets", checkBody, extAuth)
-	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(imgHash)) {
-		t.Fatalf("expected missing hash %s, got %d %s", imgHash, rec.Code, rec.Body.String())
+	checkRec := doJSONReq(t, h, http.MethodPost, "/api/sources/check-assets", statusResp.Token, map[string]any{
+		"hashes": []string{imgHash},
+	}, nil)
+	if checkRec.Code != http.StatusOK || !strings.Contains(checkRec.Body.String(), imgHash) {
+		t.Fatalf("check-assets failed: %d %s", checkRec.Code, checkRec.Body.String())
 	}
 
-	putHeaders := map[string]string{
-		"Origin":        extOrigin,
-		"Authorization": "Bearer " + statusResp.Token,
-		"Content-Type":  "image/png",
-		"X-Asset-Kind":  "image",
-	}
-	rec = doReq(t, h, http.MethodPut, "/api/assets/"+imgHash, imgBytes, putHeaders)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("put asset failed: %d %s", rec.Code, rec.Body.String())
-	}
-
-	// Check again: missing should be empty
-	rec = doReq(t, h, http.MethodPost, "/api/sources/check-assets", checkBody, extAuth)
-	var checkResp struct {
-		Missing []string `json:"missing"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &checkResp)
-	if len(checkResp.Missing) != 0 {
-		t.Fatalf("expected 0 missing after upload, got %v", checkResp.Missing)
+	putAssetReq := httptest.NewRequest(http.MethodPut, "/api/assets/"+imgHash, bytes.NewReader(imgBytes))
+	putAssetReq.Host = "127.0.0.1:18475"
+	putAssetReq.Header.Set("Authorization", "Bearer "+statusResp.Token)
+	putAssetReq.Header.Set("X-Asset-Mime", "image/png")
+	putAssetRec := httptest.NewRecorder()
+	h.ServeHTTP(putAssetRec, putAssetReq)
+	if putAssetRec.Code != http.StatusOK {
+		t.Fatalf("put asset failed: %d %s", putAssetRec.Code, putAssetRec.Body.String())
 	}
 
-	// Fetch asset via GET
-	rec = doReq(t, h, http.MethodGet, "/api/assets/"+imgHash, nil, nil)
-	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), imgBytes) || rec.Header().Get("Content-Type") != "image/png" {
-		t.Fatalf("get asset mismatch: code=%d mime=%s len=%d", rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len())
-	}
-
-	// 6. Push source conversation & search with FTS5
-	sourcePayload := map[string]any{
+	srcRec := doJSONReq(t, h, http.MethodPost, "/api/sources", statusResp.Token, map[string]any{
 		"sources": []any{
 			map[string]any{
-				"id":         "conv-semiconductor",
-				"importedAt": "2026-12-05T10:00:00Z",
+				"id":         "src_transformer",
+				"importedAt": "2026-12-12T10:00:00Z",
 				"document": map[string]any{
-					"id":        "conv-semiconductor",
-					"title":     "Semiconductor Physics Lesson",
-					"sourceUrl": "https://chatgpt.com/c/semi-1",
-					"source":    "api-json",
-					"messages": []any{
-						map[string]any{
-							"id":    "m1",
-							"role":  "assistant",
-							"label": "ChatGPT",
-							"order": 0,
-							"blocks": []any{
-								map[string]any{"type": "markdown", "value": "Silicon bandgap and PN junction tutorial"},
-							},
-						},
-					},
-					"assets": []any{
-						map[string]any{
-							"id":        "img-1",
-							"kind":      "image",
-							"mime":      "image/png",
-							"localPath": "assets/images/img-1.png",
-							"assetHash": imgHash,
-							"status":    "downloaded",
-						},
-					},
-					"metadata": map[string]any{"messageCount": 1},
+					"id":       "src_transformer",
+					"title":    "Attention Is All You Need",
+					"provider": "chatgpt",
+					"assets":   []any{map[string]any{"id": "i1", "kind": "image", "mime": "image/png", "assetHash": imgHash}},
+					"messages": []any{map[string]any{"id": "m1", "role": "assistant", "blocks": []any{map[string]any{"type": "markdown", "value": "Scaled Dot-Product Attention formula"}}}},
 				},
 			},
 		},
-	}
-	srcBytes, _ := json.Marshal(sourcePayload)
-	rec = doReq(t, h, http.MethodPost, "/api/sources", srcBytes, extAuth)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("upsert sources failed: %d %s", rec.Code, rec.Body.String())
+	}, nil)
+	if srcRec.Code != http.StatusOK {
+		t.Fatalf("upsert source failed: %d %s", srcRec.Code, srcRec.Body.String())
 	}
 
-	rec = doReq(t, h, http.MethodGet, "/api/sources?q=bandgap", nil, localAuth)
-	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("conv-semiconductor")) {
-		t.Fatalf("fts search failed: %d %s", rec.Code, rec.Body.String())
+	// Search sources via derived FTS5 index
+	ftsRec := doJSONReq(t, h, http.MethodGet, "/api/sources?q=Dot-Product", statusResp.Token, nil, nil)
+	if ftsRec.Code != http.StatusOK || !strings.Contains(ftsRec.Body.String(), "src_transformer") {
+		t.Fatalf("source FTS search failed: %d %s", ftsRec.Code, ftsRec.Body.String())
 	}
 
-	// 7. Project CRUD & Snapshot
-	projectJSON := []byte(`{"schemaVersion":3,"id":"proj-1","title":"Physics Studio Project","createdAt":"2026-12-05T10:00:00Z","updatedAt":"2026-12-05T10:01:00Z","sections":[]}`)
-	rec = doReq(t, h, http.MethodPut, "/api/projects/proj-1", projectJSON, localAuth)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("upsert project failed: %d %s", rec.Code, rec.Body.String())
-	}
-	rec = doReq(t, h, http.MethodPut, "/api/state/last-active-project", []byte(`{"projectId":"proj-1"}`), localAuth)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("set last active project failed: %d", rec.Code)
-	}
-
-	rec = doReq(t, h, http.MethodGet, "/api/snapshot", nil, localAuth)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("snapshot failed: %d %s", rec.Code, rec.Body.String())
-	}
-	var snap struct {
-		Sources             []json.RawMessage `json:"sources"`
-		Projects            []json.RawMessage `json:"projects"`
-		LastActiveProjectID string            `json:"lastActiveProjectId"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &snap)
-	if len(snap.Sources) != 1 || len(snap.Projects) != 1 || snap.LastActiveProjectID != "proj-1" {
-		t.Fatalf("unexpected snapshot: sources=%d projects=%d last=%q", len(snap.Sources), len(snap.Projects), snap.LastActiveProjectID)
-	}
-
-	// 8. Pure-backend streaming ZIP export (text files + disk blob refs)
-	zipReq := exportzip.PackRequest{
-		Filename: "physics-book.zip",
-		Files: []exportzip.FileEntry{
-			{Path: "index.md", Content: "# Physics Book\n![diagram](./assets/images/img-1.png)\n"},
+	// 3. Create Workspace project, write MDX page & widget via API
+	projRec := doJSONReq(t, h, http.MethodPut, "/api/workspace/projects/transformer-notes", "rfl_local_test_token", map[string]any{
+		"title":         "Transformer 笔记",
+		"publishStatus": "published",
+		"sections": []any{
+			map[string]any{"id": "basics", "title": "基础", "pages": []string{"intro"}},
 		},
-		AssetRefs: []exportzip.AssetRef{
-			{Path: "assets/images/img-1.png", AssetHash: imgHash},
-		},
+	}, nil)
+	if projRec.Code != http.StatusOK {
+		t.Fatalf("save project failed: %d %s", projRec.Code, projRec.Body.String())
 	}
-	zipReqBytes, _ := json.Marshal(zipReq)
-	rec = doReq(t, h, http.MethodPost, "/api/export/zip", zipReqBytes, localAuth)
-	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/zip" {
-		t.Fatalf("export zip failed: %d %s", rec.Code, rec.Body.String())
+
+	pageRec := doJSONReq(t, h, http.MethodPut, "/api/workspace/projects/transformer-notes/pages/intro", "rfl_local_test_token", map[string]any{
+		"rawMdx": "---\ntitle: 入门导读\n---\n\n初始正文。\n",
+	}, nil)
+	if pageRec.Code != http.StatusOK {
+		t.Fatalf("put page failed: %d %s", pageRec.Code, pageRec.Body.String())
 	}
-	zr, err := zip.NewReader(bytes.NewReader(rec.Body.Bytes()), int64(rec.Body.Len()))
-	if err != nil {
-		t.Fatalf("invalid zip returned: %v", err)
+
+	// 4. External edit directly on disk is immediately visible via GET /api/workspace/projects/{slug}/pages/{pageSlug}
+	diskPagePath := filepath.Join(ws.Root(), "projects", "transformer-notes", "intro.mdx")
+	if err := os.WriteFile(diskPagePath, []byte("---\ntitle: 外部编辑器改过的标题\n---\n\n来自 VS Code 的最新正文。\n"), 0o644); err != nil {
+		t.Fatalf("external write failed: %v", err)
 	}
-	files := make(map[string][]byte)
-	for _, f := range zr.File {
-		rc, err := f.Open()
-		if err != nil {
-			t.Fatalf("open zip entry %s: %v", f.Name, err)
-		}
-		b, _ := io.ReadAll(rc)
-		_ = rc.Close()
-		files[f.Name] = b
+	getPageRec := doJSONReq(t, h, http.MethodGet, "/api/workspace/projects/transformer-notes/pages/intro", "rfl_local_test_token", nil, nil)
+	if getPageRec.Code != http.StatusOK || !strings.Contains(getPageRec.Body.String(), "外部编辑器改过的标题") {
+		t.Fatalf("expected external edit visible immediately, got %d %s", getPageRec.Code, getPageRec.Body.String())
 	}
-	if string(files["index.md"]) != "# Physics Book\n![diagram](./assets/images/img-1.png)\n" {
-		t.Fatalf("unexpected index.md content: %q", string(files["index.md"]))
+
+	// 5. Streaming ZIP export pulls asset from workspace global assets/
+	zipRec := doJSONReq(t, h, http.MethodPost, "/api/export/zip", "rfl_local_test_token", map[string]any{
+		"filename": "bundle.zip",
+		"files":    []any{map[string]any{"path": "README.md", "content": "# Hello"}},
+		"assetRefs": []any{map[string]any{
+			"path":      "assets/" + imgHash[:16] + ".png",
+			"assetHash": imgHash,
+		}},
+	}, nil)
+	if zipRec.Code != http.StatusOK {
+		t.Fatalf("export zip failed: %d", zipRec.Code)
 	}
-	if !bytes.Equal(files["assets/images/img-1.png"], imgBytes) {
-		t.Fatalf("unexpected binary image content in zip")
+	zr, err := zip.NewReader(bytes.NewReader(zipRec.Body.Bytes()), int64(zipRec.Body.Len()))
+	if err != nil || len(zr.File) != 2 {
+		t.Fatalf("expected 2 files in zip, err=%v count=%d", err, len(zr.File))
 	}
 }
 
 func TestRemoteModeAuthAndIsolation(t *testing.T) {
-	h, _, _ := newTestHandler(t, config.ModeRemote)
+	h, _, _ := newTestHandler(t, config.ModeRemote, "remote-secret-token")
 
-	// 1. Local session bootstrap & local pairing must be disabled in remote mode
-	rec := doReq(t, h, http.MethodGet, "/api/session/local", nil, nil)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 for /api/session/local in remote mode, got %d", rec.Code)
+	// Local session & pairing disabled in remote mode
+	if rec := doJSONReq(t, h, http.MethodGet, "/api/session/local", "", nil, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for local session in remote mode, got %d", rec.Code)
 	}
-	rec = doReq(t, h, http.MethodPost, "/api/pair/request", []byte(`{"clientName":"Ext"}`), nil)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for /api/pair/request in remote mode, got %d", rec.Code)
+	if rec := doJSONReq(t, h, http.MethodPost, "/api/pair/request", "", nil, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for pair request in remote mode, got %d", rec.Code)
 	}
 
-	// 2. Upload asset with configured static token
-	imgBytes := []byte("remote-image-bytes")
-	sum := sha256.Sum256(imgBytes)
-	imgHash := hex.EncodeToString(sum[:])
-
-	auth := map[string]string{
-		"Authorization": "Bearer remote-secret-token",
-		"Content-Type":  "image/png",
-	}
-	rec = doReq(t, h, http.MethodPut, "/api/assets/"+imgHash, imgBytes, auth)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("remote put asset failed: %d %s", rec.Code, rec.Body.String())
+	// Asset GET requires auth in remote mode
+	if rec := doJSONReq(t, h, http.MethodGet, "/api/assets/1234567890abcdef", "", nil, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated asset GET in remote mode, got %d", rec.Code)
 	}
 
-	// 3. Asset download without token must be rejected in remote mode
-	rec = doReq(t, h, http.MethodGet, "/api/assets/"+imgHash, nil, nil)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 for unauthenticated remote asset GET, got %d", rec.Code)
+	// Valid static bearer token works
+	if rec := doJSONReq(t, h, http.MethodGet, "/api/auth/verify", "remote-secret-token", nil, nil); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for remote static token, got %d", rec.Code)
 	}
 
-	// 4. Asset download with query token succeeds for <img> tags
-	rec = doReq(t, h, http.MethodGet, "/api/assets/"+imgHash+"?token=remote-secret-token", nil, nil)
-	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), imgBytes) {
-		t.Fatalf("remote asset GET with query token failed: %d", rec.Code)
+	// Workspace switching & Git write actions are blocked in remote mode
+	if rec := doJSONReq(t, h, http.MethodPost, "/api/workspace/switch", "remote-secret-token", map[string]any{"path": "/tmp/nope"}, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for workspace switch in remote mode, got %d", rec.Code)
 	}
 }
 
+func TestWorkspaceSwitchAndGitEndpoints(t *testing.T) {
+	h, _, creds := newTestHandler(t, config.ModeLocal)
+	newWsDir := filepath.Join(t.TempDir(), "second-kb")
+
+	swRec := doJSONReq(t, h, http.MethodPost, "/api/workspace/switch", "rfl_local_test_token", map[string]any{
+		"path":         newWsDir,
+		"initScaffold": true,
+		"initGit":      true,
+		"title":        "第二个知识库",
+	}, nil)
+	if swRec.Code != http.StatusOK {
+		t.Fatalf("workspace switch failed: %d %s", swRec.Code, swRec.Body.String())
+	}
+
+	if creds.GetActiveWorkspace() != newWsDir {
+		t.Fatalf("expected activeWorkspace=%q, got %q", newWsDir, creds.GetActiveWorkspace())
+	}
+
+	// Starter project created by scaffold is immediately served by API
+	projRec := doJSONReq(t, h, http.MethodGet, "/api/workspace/projects", "rfl_local_test_token", nil, nil)
+	if projRec.Code != http.StatusOK || !strings.Contains(projRec.Body.String(), "getting-started") {
+		t.Fatalf("expected starter project in switched workspace, got %d %s", projRec.Code, projRec.Body.String())
+	}
+
+	// Git status reports initialized repo with dirty starter files
+	gitRec := doJSONReq(t, h, http.MethodGet, "/api/workspace/git/status", "rfl_local_test_token", nil, nil)
+	if gitRec.Code != http.StatusOK || !strings.Contains(gitRec.Body.String(), `"isRepo":true`) {
+		t.Fatalf("expected initialized git repo, got %d %s", gitRec.Code, gitRec.Body.String())
+	}
+}

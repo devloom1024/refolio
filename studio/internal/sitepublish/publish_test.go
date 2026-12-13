@@ -8,21 +8,22 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/devloom1024/refolio/studio/internal/blob"
 	"github.com/devloom1024/refolio/studio/internal/exportzip"
+	"github.com/devloom1024/refolio/studio/internal/workspace"
 )
 
-func TestPublishAtomicAndBlobCopy(t *testing.T) {
+func TestPublishAtomicAndAssetCopy(t *testing.T) {
 	tmp := t.TempDir()
-	blobs, err := blob.NewStore(filepath.Join(tmp, "blobs"))
+	ws, err := workspace.Open(filepath.Join(tmp, "ws"))
 	if err != nil {
-		t.Fatalf("new blob store: %v", err)
+		t.Fatalf("open workspace: %v", err)
 	}
+	defer ws.Close()
 	imgBytes := []byte("fake-png-bytes")
 	sum := sha256.Sum256(imgBytes)
 	imgHash := hex.EncodeToString(sum[:])
-	if _, _, err := blobs.Put(imgHash, bytes.NewReader(imgBytes), 1<<20); err != nil {
-		t.Fatalf("put blob: %v", err)
+	if _, err := ws.PutAsset(imgHash, "image/png", bytes.NewReader(imgBytes), 1<<20); err != nil {
+		t.Fatalf("put asset: %v", err)
 	}
 
 	targetDir := filepath.Join(tmp, "published")
@@ -36,7 +37,7 @@ func TestPublishAtomicAndBlobCopy(t *testing.T) {
 		},
 	}
 
-	count, err := Publish(targetDir, req, blobs)
+	count, err := Publish(targetDir, req, ws)
 	if err != nil {
 		t.Fatalf("Publish failed: %v", err)
 	}
@@ -57,7 +58,7 @@ func TestPublishAtomicAndBlobCopy(t *testing.T) {
 	// Reject path traversal
 	_, err = Publish(targetDir, PublishRequest{
 		Files: []exportzip.FileEntry{{Path: "../escape.html", Content: "bad"}},
-	}, blobs)
+	}, ws)
 	if err == nil {
 		t.Fatalf("expected path traversal error")
 	}

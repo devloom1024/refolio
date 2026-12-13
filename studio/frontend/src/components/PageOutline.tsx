@@ -26,6 +26,8 @@ function escapeAttrValue(value: string): string {
 }
 
 function findHeadingTarget(container: HTMLElement, item: PageHeadingItem): HTMLElement | null {
+  const byId = container.querySelector<HTMLElement>(`#${escapeAttrValue(item.id)}`);
+  if (byId) return byId;
   const blockEl = container.querySelector<HTMLElement>(`[data-canvas-block-id="${escapeAttrValue(item.blockId)}"]`);
   if (!blockEl) return null;
   if (item.headingIndexInBlock < 0) return blockEl;

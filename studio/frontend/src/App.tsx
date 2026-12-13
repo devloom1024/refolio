@@ -1,18 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Sparkles, Upload, X } from "lucide-react";
+import { FolderGit2, Sparkles, Upload, X } from "lucide-react";
 import { DEFAULT_EXPORT_SETTINGS } from "@core/contracts";
-import { countProjectStats, findPageInProject } from "@core/project";
 import { CONTENT_BLOCK_CSS } from "@refolio/core/content";
 import { DIL_CONTENT_CSS } from "@refolio/core/dil/styles";
+import { SITE_PROSE_CSS } from "@site/styles";
 import { Button } from "@refolio/ui/components/button";
 import { Input } from "@refolio/ui/components/input";
 import { TooltipProvider } from "@refolio/ui/components/tooltip";
 import { AppShellNav } from "./components/AppShellNav";
 import { ExportModal } from "./components/ExportModal";
+import { GitSyncPopover } from "./components/GitSyncPopover";
 import { IMPORT_PHASE_LABEL } from "./components/ImportStatusCard";
-import { ProjectVersionHistory } from "./components/ProjectVersionHistory";
 import { ProjectsTabBar } from "./components/ProjectsTabBar";
 import { QuickInitModal } from "./components/QuickInitModal";
+import { WorkspaceSwitcherModal } from "./components/WorkspaceSwitcherModal";
+import { countWorkspaceProjectPages } from "./lib/workspace-project";
 import { getRouteDocumentTitle, useStudioRoute, type StudioRoute } from "./router";
 import { isMacDesktop, useStudioStore } from "./state/useStudioStore";
 import { isDesktopRuntime, openExternalUrl } from "./storage/studio-db";
@@ -27,8 +29,8 @@ export function App() {
   const { route, navigate } = useStudioRoute();
   const store = useStudioStore(route, navigate);
 
-  const [historyProjectId, setHistoryProjectId] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [workspaceSwitcherOpen, setWorkspaceSwitcherOpen] = useState(false);
   const [quickTokenInput, setQuickTokenInput] = useState("");
   const [lastSourcesRoute, setLastSourcesRoute] = useState<Extract<StudioRoute, { view: "sources" }> | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -103,15 +105,14 @@ export function App() {
     [store.exportTargetProjectId, store.projects]
   );
 
-  const exportTargetStats = useMemo(
-    () => (exportTargetProject ? countProjectStats(exportTargetProject) : null),
-    [exportTargetProject]
-  );
-
-  const activeSectionId = useMemo(() => {
-    if (!store.activeProject || !store.activePageId) return undefined;
-    return findPageInProject(store.activeProject, store.activePageId)?.section.id;
-  }, [store.activeProject, store.activePageId]);
+  const exportTargetStats = useMemo(() => {
+    if (!exportTargetProject) return null;
+    const counts = countWorkspaceProjectPages(exportTargetProject);
+    return {
+      sections: exportTargetProject.sections.length,
+      includedPages: counts.totalPages
+    };
+  }, [exportTargetProject]);
 
   const isImporting = Boolean(store.importProgress);
   const triggerImport = () => {
@@ -126,7 +127,7 @@ export function App() {
 
   return (
     <TooltipProvider delay={350}>
-      <style>{`@layer content-preview {\n${DIL_CONTENT_CSS}\n${CONTENT_BLOCK_CSS}\n}`}</style>
+      <style>{`@layer content-preview {\n${DIL_CONTENT_CSS}\n${CONTENT_BLOCK_CSS}\n${SITE_PROSE_CSS}\n}`}</style>
       <div
         className="studio-window relative flex h-screen w-full overflow-hidden bg-sidebar text-foreground"
         onDragOver={(e) => {
@@ -193,6 +194,32 @@ export function App() {
               macDesktop={macDesktop}
               activeTab={route.view === "editor" ? route.projectId : "all"}
               openProjects={store.openProjects}
+              rightSlot={store.backendMode !== "remote" && store.backendMode !== "memory" ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    aria-label="切换或新建本地工作区"
+                    title={store.workspaceDir || "切换工作区"}
+                    onClick={() => setWorkspaceSwitcherOpen(true)}
+                    className="h-7.5 max-w-44 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+                  >
+                    <FolderGit2 className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">
+                      {store.workspaceDir ? (store.workspaceDir.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || "工作区") : "工作区"}
+                    </span>
+                  </Button>
+                  <GitSyncPopover
+                    gitStatus={store.gitStatus}
+                    onRefresh={store.refreshGitStatus}
+                    onInit={store.handleGitInit}
+                    onSetRemote={store.handleGitSetRemote}
+                    onCommit={store.handleGitCommit}
+                    onPush={store.handleGitPush}
+                  />
+                </>
+              ) : undefined}
               onSelectAllProjects={store.activateAllProjectsTab}
               onSelectProjectTab={(projectId) => store.openProjectInEditor(projectId)}
               onCloseProjectTab={store.closeProjectTab}
@@ -268,7 +295,7 @@ export function App() {
             <ProjectsView
               projects={store.projects}
               loadStatus={store.snapshotStatus}
-              onRetryLoad={store.reloadSnapshot}
+              onRetryLoad={() => store.refreshSnapshot()}
               onOpenProject={store.openProjectInEditor}
               onCreateNewProject={() => navigate({ view: "create-project" })}
               onEditProjectDetails={(projectId) => navigate({ view: "project-details", projectId })}
@@ -283,7 +310,7 @@ export function App() {
               macDesktop={macDesktop}
               sources={store.sourcesList}
               sourceIds={route.sourceIds}
-              onSave={store.handleCreateNewProject}
+              onSave={store.handleCreateProject}
               onCancel={() => navigate(route.sourceIds?.length === 1
                 ? { view: "sources", sourceId: route.sourceIds[0] }
                 : { view: "projects" })}
@@ -297,7 +324,7 @@ export function App() {
               project={detailsProject}
               sources={store.sourcesList}
               onSave={async (details) => {
-                await store.saveProjectDetails(detailsProject.id, details);
+                await store.handleUpdateProjectDetails(detailsProject.id, details);
                 navigate({ view: "projects" });
               }}
               onCancel={() => navigate({ view: "projects" })}
@@ -313,12 +340,15 @@ export function App() {
               snapshotStatus={store.snapshotStatus}
               importProgress={store.importProgress}
               importReport={store.importReport}
-              onReloadSnapshot={store.reloadSnapshot}
+              onReloadSnapshot={() => store.refreshSnapshot()}
               onSelectSource={(sourceId) => navigate({ view: "sources", sourceId }, { replace: true })}
               onTriggerImport={triggerImport}
-              onRetryImport={store.retryFailedImports}
-              onDismissImportReport={store.dismissImportReport}
-              onExportSourcesPack={store.handleExportSourcesPack}
+              onRetryImport={() => {
+                const failedFiles = store.importReport?.failures.map((f) => f.file) || [];
+                if (failedFiles.length) void store.handleFiles(failedFiles);
+              }}
+              onDismissImportReport={() => store.setImportReport(null)}
+              onExportSourcesPack={() => { void store.handleExportSourcesPack(); }}
               onCreateProjectFromSource={(src) =>
                 navigate({ view: "create-project", sourceIds: [src.id] })
               }
@@ -329,52 +359,29 @@ export function App() {
           {route.view === "editor" && store.activeProject && (
             <EditorView
               project={store.activeProject}
-              sourcesMap={store.sourcesMap}
               sourcesList={store.sourcesList}
-              assetUrlMap={store.assetUrlMap}
               activePageId={store.activePageId}
-              editingBlockRef={store.editingBlockRef}
               rightPanelMode={store.rightPanelMode}
               saveState={store.saveState}
               lastSavedAt={store.lastSavedAt}
-              hideHiddenBlocks={store.hideHiddenBlocks}
               outlineOpen={store.outlineOpen}
               onToggleOutline={() => store.setOutlineOpen((v) => !v)}
               onChangeRightPanelMode={store.setRightPanelMode}
               onOpenExportModal={() => store.setExportTargetProjectId(route.projectId)}
-              onOpenVersionHistory={() => setHistoryProjectId(route.projectId)}
-              onToggleHideHidden={() => store.setHideHiddenBlocks((v) => !v)}
-              onSelectPage={(pageId) => store.setActivePageId(store.activeProject!.id, pageId)}
-              onSelectBlock={(pageId, blockId) => store.setEditingBlockRef({ pageId, blockId })}
-              onEditBlock={(pageId, blockId) => {
-                store.setEditingBlockRef({ pageId, blockId });
-                store.setRightPanelMode("inspector");
-              }}
-              onAddSection={store.editorActions.addSection}
-              onRenameSection={store.editorActions.renameSection}
-              onToggleSectionCollapsed={store.editorActions.toggleSectionCollapsed}
-              onReorderSection={store.editorActions.reorderSection}
-              onDeleteSection={store.editorActions.deleteSection}
-              onAddPage={store.editorActions.addPage}
-              onRenamePage={store.editorActions.renamePage}
-              onDeletePage={store.editorActions.deletePage}
-              onMovePage={store.editorActions.movePage}
-              onAddFirstSection={store.editorActions.addFirstSection}
-              onAddBlockToPage={store.editorActions.addBlockToPage}
-              onUpdateBlock={store.editorActions.updateBlock}
-              onToggleBlockIncluded={store.editorActions.toggleBlockIncluded}
-              onRemoveBlock={store.editorActions.removeBlock}
-              onReorderBlock={store.editorActions.reorderBlock}
-              onMergeBlockWithPrev={store.editorActions.mergeBlockWithPrev}
-              onSplitMarkdownBlock={store.editorActions.splitMarkdownBlock}
-              onSplitGalleryBlock={store.editorActions.splitGalleryBlock}
-              onConvertBlockToEditable={store.editorActions.convertBlockToEditable}
-              onAddMessageToCurrentPage={(src, msgId) =>
-                store.editorActions.addMessageToPage(store.activeProject!.id, store.activePageId, src, msgId)
-              }
-              onAddMessageAsNewPage={(src, msgId) =>
-                store.editorActions.addMessageAsNewPage(store.activeProject!.id, activeSectionId, src, msgId)
-              }
+              onSelectPage={store.handleSelectPage}
+              onAddSection={store.handleAddSection}
+              onRenameSection={store.handleRenameSection}
+              onToggleSectionCollapsed={store.handleToggleSectionCollapsed}
+              onReorderSection={store.handleReorderSection}
+              onDeleteSection={store.handleDeleteSection}
+              onAddPage={store.handleAddPage}
+              onRenamePage={store.handleRenamePage}
+              onUpdatePageMdx={store.handleUpdatePageMdx}
+              onDeletePage={store.handleDeletePage}
+              onMovePage={store.handleMovePage}
+              onAddFirstSection={store.handleAddFirstSection}
+              onAddMessageToCurrentPage={store.handleAddMessageToCurrentPage}
+              onAddMessageAsNewPage={store.handleAddMessageAsNewPage}
               onOpenQuickInit={(initialSourceIds) =>
                 store.setQuickInitTarget({
                   projectId: store.activeProject!.id,
@@ -390,15 +397,15 @@ export function App() {
             <SiteView
               macDesktop={macDesktop}
               loadStatus={store.snapshotStatus === "ready" ? store.siteLoadStatus : store.snapshotStatus}
-              onRetryLoad={store.snapshotStatus === "ready" ? store.reloadSite : store.reloadSnapshot}
+              onRetryLoad={store.snapshotStatus === "ready" ? store.refreshSiteState : () => store.refreshSnapshot()}
               projects={store.projects}
               sources={store.sourcesMap}
               initialConfig={store.siteConfig}
               publishStatus={store.sitePublishStatus}
               backendMode={store.backendMode}
-              onSaveConfig={store.persistSiteAndProjects}
-              onPublish={store.handlePublishStaticSite}
-              onDownloadZip={store.handleDownloadStaticSiteZip}
+              onSaveConfig={store.handleSaveSiteConfig}
+              onPublish={store.handlePublishSite}
+              onDownloadZip={store.handleDownloadSiteZip}
               onOpenProject={(projectId) => store.openProjectInEditor(projectId)}
             />
           )}
@@ -408,6 +415,7 @@ export function App() {
               macDesktop={macDesktop}
               backendMode={store.backendMode}
               studioHealth={store.studioHealth}
+              workspaceDir={store.workspaceDir}
               pendingPairs={store.pendingPairs}
               needsRemoteToken={store.needsRemoteToken}
               savedRemoteToken={store.savedRemoteToken}
@@ -416,29 +424,36 @@ export function App() {
               onApprovePair={(id) => { void store.handleApprovePair(id); }}
               onRejectPair={(id) => { void store.handleRejectPair(id); }}
               onUpdateRemoteToken={store.handleUpdateRemoteToken}
-              onRefreshSnapshot={store.reloadSnapshot}
+              onRefreshSnapshot={() => store.refreshSnapshot()}
+              onOpenWorkspaceSwitcher={() => setWorkspaceSwitcherOpen(true)}
               onTriggerImport={triggerImport}
-              onExportSourcesPack={store.handleExportSourcesPack}
+              onExportSourcesPack={() => { void store.handleExportSourcesPack(); }}
             />
           )}
         </main>
+
+        {workspaceSwitcherOpen && (
+          <WorkspaceSwitcherModal
+            open={workspaceSwitcherOpen}
+            currentDir={store.workspaceDir}
+            recentWorkspaces={store.recentWorkspaces}
+            onSwitch={store.handleSwitchWorkspace}
+            onClose={() => setWorkspaceSwitcherOpen(false)}
+          />
+        )}
 
         {/* Global Modals */}
         {store.quickInitTarget && (
           <QuickInitModal
             sources={store.sourcesList}
             initialSelectedIds={store.quickInitTarget.initialSourceIds}
-            onConfirm={(selected, options) => { void store.handleQuickInitConfirm(selected, options); }}
+            onConfirm={(selected, options) => {
+              const targetId = store.quickInitTarget?.projectId;
+              store.setQuickInitTarget(null);
+              if (targetId) void store.handleQuickInitProject(targetId, selected, options);
+            }}
             onClose={() => store.setQuickInitTarget(null)}
           />
-        )}
-
-        {historyProjectId && route.view === "editor" && route.projectId === historyProjectId && (
-          <ProjectVersionHistory key={historyProjectId} projectId={historyProjectId}
-            onClose={() => setHistoryProjectId(null)}
-            onSave={(label) => store.saveVersion(historyProjectId, label)}
-            onRestore={(number) => store.restoreVersion(historyProjectId, number)}
-            onExport={store.exportVersion} />
         )}
 
         {exportTargetProject && exportTargetStats && (
@@ -446,8 +461,8 @@ export function App() {
             projectTitle={exportTargetProject.title}
             sectionCount={exportTargetStats.sections}
             pageCount={exportTargetStats.includedPages}
-            initialSettings={exportTargetProject.exportSettings || { ...DEFAULT_EXPORT_SETTINGS, splitMode: "per-page" }}
-            onExport={(format, settings) => store.handleExportProject(exportTargetProject.id, format, settings)}
+            initialSettings={{ ...DEFAULT_EXPORT_SETTINGS, splitMode: "per-page" }}
+            onExport={(format, settings) => { void store.handleExportProject(exportTargetProject.id, format, settings); }}
             onClose={() => store.setExportTargetProjectId(null)}
           />
         )}

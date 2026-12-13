@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowLeft, FilePlus2, Sparkles } from "lucide-react";
-import type { SourceConversation, StudioProject } from "@core/contracts";
+import type { SourceConversation } from "@core/contracts";
+import type { StudioMdxProject } from "../lib/workspace-project";
 import { Button } from "@refolio/ui/components/button";
 import { Input } from "@refolio/ui/components/input";
 import { RadioGroup, RadioGroupItem } from "@refolio/ui/components/radio-group";
@@ -9,7 +10,7 @@ import { ProjectMark } from "../components/ProjectMark";
 import { ProjectSourcePicker, useProjectSourceSelection, type ProjectSourceOptions } from "../components/ProjectSourcePicker";
 import { cn } from "../lib/utils";
 import type { ProjectDetails } from "../state/useStudioStore";
-import { prepareProjectLogoFile, saveProjectLogoFile } from "../storage/studio-db";
+import { uploadProjectLogo } from "../storage/studio-db";
 
 type Generation = { sources: SourceConversation[]; options: ProjectSourceOptions };
 
@@ -17,7 +18,7 @@ type ProjectDetailsViewProps = {
   macDesktop: boolean;
   sources: SourceConversation[];
   sourceIds?: string[];
-  project?: StudioProject;
+  project?: StudioMdxProject;
   onSave: (details: ProjectDetails, generation?: Generation) => Promise<void>;
   onCancel: () => void;
 };
@@ -59,8 +60,13 @@ export function ProjectDetailsView({ macDesktop, sources, sourceIds, project, on
     setPreparingLogo(true);
     setLogoError("");
     try {
-      const prepared = await prepareProjectLogoFile(file);
-      const url = URL.createObjectURL(prepared);
+      if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+        throw new Error("项目图标仅支持 PNG、JPEG 或 WebP 图片。");
+      }
+      if (file.size > 4 * 1024 * 1024) {
+        throw new Error("图标文件请小于 4 MB。");
+      }
+      const url = URL.createObjectURL(file);
       try {
         const image = new Image();
         image.src = url;
@@ -70,7 +76,7 @@ export function ProjectDetailsView({ macDesktop, sources, sourceIds, project, on
       } finally {
         URL.revokeObjectURL(url);
       }
-      setLogoFile(prepared);
+      setLogoFile(file);
     } catch (reason) {
       setLogoError(reason instanceof Error ? reason.message : "无法读取这张图片。");
     } finally {
@@ -85,8 +91,17 @@ export function ProjectDetailsView({ macDesktop, sources, sourceIds, project, on
     setSaving(true);
     setSubmitError("");
     try {
-      const logo = logoFile ? await saveProjectLogoFile(logoFile) : logoFile === null ? undefined : project?.logo;
-      const details = { title: title.trim(), description: description.trim() || undefined, logo };
+      let logo = project?.logo;
+      let logoPath = project?.logoPath;
+      if (logoFile) {
+        const uploaded = await uploadProjectLogo(logoFile);
+        logo = uploaded.logo;
+        logoPath = uploaded.logoPath;
+      } else if (logoFile === null) {
+        logo = undefined;
+        logoPath = undefined;
+      }
+      const details = { title: title.trim(), description: description.trim() || undefined, logo, logoPath };
       const { selectedSources, strategy } = selection;
       await onSave(details, fromSources ? { sources: selectedSources, options: { strategy } } : undefined);
     } catch (reason) {
@@ -149,6 +164,7 @@ export function ProjectDetailsView({ macDesktop, sources, sourceIds, project, on
               <ProjectMark
                 title={title}
                 logo={logoFile === undefined ? project?.logo : undefined}
+                logoPath={logoFile === undefined ? project?.logoPath : undefined}
                 previewUrl={previewUrl}
                 className="size-14 rounded-xl text-xl"
               />

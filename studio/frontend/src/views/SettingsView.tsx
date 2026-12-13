@@ -26,13 +26,14 @@ import {
   type StudioColorScheme
 } from "../lib/theme";
 import type { PendingPairRequest, StudioBackendMode, StudioHealthInfo } from "../storage/studio-db";
-import { pruneUnusedAssets } from "../storage/studio-db";
+import { pruneUnusedAssets, reindexWorkspace } from "../storage/studio-db";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 
 type SettingsViewProps = {
   macDesktop: boolean;
   backendMode: StudioBackendMode;
   studioHealth: StudioHealthInfo | null;
+  workspaceDir?: string;
   pendingPairs: PendingPairRequest[];
   needsRemoteToken: boolean;
   savedRemoteToken: string | null;
@@ -42,6 +43,7 @@ type SettingsViewProps = {
   onRejectPair: (id: string) => void;
   onUpdateRemoteToken: (token: string | null) => Promise<void>;
   onRefreshSnapshot: () => Promise<void>;
+  onOpenWorkspaceSwitcher?: () => void;
   onTriggerImport: () => void;
   onExportSourcesPack: () => void;
 };
@@ -49,8 +51,8 @@ type SettingsViewProps = {
 type SettingsSection = "appearance" | "runtime" | "pairing" | "data" | "shortcuts";
 
 const MODE_LABELS: Record<StudioBackendMode, { title: string; desc: string }> = {
-  desktop: { title: "桌面端模式 (Wails v3)", desc: "数据持久化在本地 SQLite 与内容寻址文件库中，支持 Chrome 扩展本地配对推送。" },
-  local: { title: "本地服务模式 (Local HTTP)", desc: "连接本地 Go HTTP 服务，支持与 Chrome 扩展安全配对及实时同步。" },
+  desktop: { title: "桌面端模式 (Wails v3)", desc: "本地目录为唯一真相源（MDX / YAML / 全局 assets），可直接作为 GitHub 仓库管理与自动发站。" },
+  local: { title: "本地服务模式 (Local HTTP)", desc: "连接本地 Go HTTP 服务，直接读写本地工作区目录并支持 fsnotify 热同步与扩展配对。" },
   remote: { title: "远程服务模式 (Remote Web)", desc: "通过 Bearer Token 连接远程部署的 Refolio Studio 实例。" },
   memory: { title: "演示内存模式 (Memory)", desc: "未检测到本地/远程后端，当前修改仅保存在浏览器内存中，刷新后重置。" }
 };
@@ -59,6 +61,7 @@ export function SettingsView({
   macDesktop,
   backendMode,
   studioHealth,
+  workspaceDir,
   pendingPairs,
   needsRemoteToken,
   savedRemoteToken,
@@ -68,6 +71,7 @@ export function SettingsView({
   onRejectPair,
   onUpdateRemoteToken,
   onRefreshSnapshot,
+  onOpenWorkspaceSwitcher,
   onTriggerImport,
   onExportSourcesPack
 }: SettingsViewProps) {
@@ -389,22 +393,52 @@ export function SettingsView({
                       下载备份
                     </Button>
                   </div>
+                  {backendMode !== "memory" && workspaceDir && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 py-3.5">
+                      <div className="flex min-w-0 flex-col gap-1">
+                        <h3 className="font-medium">本地工作区目录</h3>
+                        <code className="break-all text-xs text-muted-foreground">{workspaceDir}</code>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        {onOpenWorkspaceSwitcher && backendMode !== "remote" && (
+                          <Button variant="outline" onClick={onOpenWorkspaceSwitcher}>
+                            切换 / 新建目录
+                          </Button>
+                        )}
+                        <Button
+                          variant="outline"
+                          disabled={refreshing}
+                          onClick={() => {
+                            setRefreshing(true);
+                            void reindexWorkspace()
+                              .then(() => onRefreshSnapshot())
+                              .then(() => setCleanupResult("已重建本地派生索引 (.refolio/index.db)"))
+                              .catch((reason: unknown) => setCleanupResult(reason instanceof Error ? reason.message : "重建索引失败"))
+                              .finally(() => setRefreshing(false));
+                          }}
+                        >
+                          {refreshing ? "重建中…" : "重建本地索引"}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                   {backendMode !== "memory" && (
                     <div className="flex flex-wrap items-center justify-between gap-3 py-3.5">
                       <div className="flex flex-col gap-1">
-                        <h3 className="font-medium">未使用的附件</h3>
+                        <h3 className="font-medium">全局共享资产 GC</h3>
+                        <p className="text-xs text-muted-foreground">清理 `assets/` 中不再被素材或 MDX 页面引用的孤立文件。</p>
                         {cleanupResult && <p role="status" className="text-xs text-muted-foreground">{cleanupResult}</p>}
                       </div>
                       <Button variant="outline" disabled={cleaning} onClick={() => setConfirmCleanup(true)}>
-                        {cleaning ? "正在清理…" : "清理附件"}
+                        {cleaning ? "正在清理…" : "清理孤立资产"}
                       </Button>
                     </div>
                   )}
                 </div>
                 <ConfirmDialog
                   open={confirmCleanup}
-                  title="清理未使用的附件？"
-                  message="将删除超过 24 小时、且没有被素材或项目使用的附件。"
+                  title="清理未被引用的全局资产？"
+                  message="将扫描 sources/ 与 projects/ 中的全部引用，并永久删除 assets/ 中未被任何文件引用的孤立文件。"
                   confirmLabel="清理"
                   destructive
                   onCancel={() => setConfirmCleanup(false)}
@@ -412,7 +446,7 @@ export function SettingsView({
                     setConfirmCleanup(false);
                     setCleaning(true);
                     void pruneUnusedAssets()
-                      .then((removed) => setCleanupResult(removed ? `已清理 ${removed} 个文件` : "没有可清理的文件"))
+                      .then((res) => setCleanupResult(res.deletedCount ? `已清理 ${res.deletedCount} 个孤立文件` : "没有可清理的孤立文件"))
                       .catch((reason: unknown) => setCleanupResult(reason instanceof Error ? reason.message : "清理失败"))
                       .finally(() => setCleaning(false));
                   }}

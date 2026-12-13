@@ -2,6 +2,7 @@
 import { StrictMode, act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
+import { DEFAULT_SITE_CONFIG } from "@core/contracts";
 import { createSourceConversation } from "@core/project";
 import { App } from "../src/App";
 import { loadStudioSnapshot } from "../src/storage/studio-db";
@@ -15,7 +16,9 @@ const emptySnapshot = {
   sources: [],
   projects: [],
   lastActiveProjectId: null,
-  draftRevisions: {},
+  workspaceDir: "/tmp/ws",
+  recentWorkspaces: [],
+  siteConfig: { ...DEFAULT_SITE_CONFIG }
 };
 
 it("shows placeholders until the first library read confirms which sources exist", async () => {

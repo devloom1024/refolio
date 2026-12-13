@@ -15,7 +15,7 @@ import {
   Sparkles,
   Trash2
 } from "lucide-react";
-import type { StudioProject } from "@core/contracts";
+import type { StudioMdxProject } from "../lib/workspace-project";
 import { Button } from "@refolio/ui/components/button";
 import {
   DropdownMenu,
@@ -35,7 +35,7 @@ type OutlineSidebarProps = {
   width: number;
   divider?: Pick<StudioPaneDividerProps, "min" | "max" | "onPreview" | "onSave">;
   onToggle: () => void;
-  project: StudioProject;
+  project: StudioMdxProject;
   activePageId: string | null;
   sourceCount: number;
   canExport: boolean;
@@ -351,7 +351,7 @@ export function OutlineSidebar({
                       ) : (
                         section.pages.map((page, pageIdx) => {
                           const isActive = activePageId === page.id;
-                          const included = page.included !== false;
+                          const included = !page.draft;
                           const isDropBefore = dropTarget?.sectionId === section.id && dropTarget.index === pageIdx;
 
                           return (

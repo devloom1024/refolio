@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/devloom1024/refolio/studio/internal/blob"
 	"github.com/devloom1024/refolio/studio/internal/exportzip"
 )
 
@@ -53,8 +52,8 @@ func sanitizeRelativePath(raw string) (string, error) {
 	return cleaned, nil
 }
 
-// Publish atomically materializes a compiled static site into targetDir using disk-backed blobs.
-func Publish(targetDir string, req PublishRequest, blobs *blob.Store) (int, error) {
+// Publish atomically materializes a compiled static site into targetDir using disk-backed assets.
+func Publish(targetDir string, req PublishRequest, assets exportzip.AssetOpener) (int, error) {
 	if len(req.Files) == 0 {
 		return 0, errors.New("empty publish request")
 	}
@@ -118,10 +117,10 @@ func Publish(targetDir string, req PublishRequest, blobs *blob.Store) (int, erro
 		}
 		seen[rel] = struct{}{}
 
-		if blobs == nil {
-			return 0, fmt.Errorf("blob store unavailable for asset %s", ref.AssetHash)
+		if assets == nil {
+			return 0, fmt.Errorf("asset store unavailable for asset %s", ref.AssetHash)
 		}
-		src, _, err := blobs.Open(ref.AssetHash)
+		src, _, err := assets.Open(ref.AssetHash)
 		if err != nil {
 			return 0, fmt.Errorf("open asset %s for %s: %w", ref.AssetHash, rel, err)
 		}

@@ -35,7 +35,7 @@ export function ImportStatusCard({ progress, report, onRetry, onDismiss }: Impor
     );
   }
 
-  if (!report) return null;
+  if (!report || report.failures.length === 0) return null;
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-destructive/30 bg-card px-3 py-2.5 text-xs">
       <div className="flex items-start justify-between gap-2">

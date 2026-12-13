@@ -1,17 +1,18 @@
 import type { Ref } from "react";
-import { AlertCircle, BookOpen, History, Library, Loader2, Pencil } from "lucide-react";
+import { AlertCircle, BookOpen, Code2, Columns2, Library, Loader2 } from "lucide-react";
 import { Button } from "@refolio/ui/components/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@refolio/ui/components/tooltip";
 
+export type EditorCanvasMode = "source" | "split" | "preview";
+
 type EditorToolbarProps = {
-  canvasMode: "edit" | "read";
-  rightPanelMode: "closed" | "inspector" | "insert-sources";
+  canvasMode: EditorCanvasMode;
+  rightPanelMode: "closed" | "insert-sources";
   rightPanelId: string;
   sourcesButtonRef: Ref<HTMLButtonElement>;
   saveState: "idle" | "saving" | "saved" | "error";
   lastSavedAt: Date | null;
-  onToggleCanvasMode: () => void;
-  onOpenVersionHistory?: () => void;
+  onChangeCanvasMode: (mode: EditorCanvasMode) => void;
   onChangeRightPanelMode: (mode: "closed" | "insert-sources") => void;
 };
 
@@ -22,15 +23,13 @@ export function EditorToolbar({
   sourcesButtonRef,
   saveState,
   lastSavedAt,
-  onToggleCanvasMode,
-  onOpenVersionHistory,
+  onChangeCanvasMode,
   onChangeRightPanelMode
 }: EditorToolbarProps) {
   const sourcesOpen = rightPanelMode === "insert-sources";
-  const isReadMode = canvasMode === "read";
 
   return (
-    <div role="group" aria-label="编辑器操作" className="flex shrink-0 items-center gap-1">
+    <div role="group" aria-label="编辑器操作" className="flex shrink-0 items-center gap-1.5">
       <span role="status" className="flex items-center gap-1 whitespace-nowrap text-xs">
         {saveState === "saving" && (
           <span className="inline-flex items-center gap-1 text-muted-foreground">
@@ -49,30 +48,54 @@ export function EditorToolbar({
         )}
       </span>
 
-      <Tooltip>
-        <TooltipTrigger render={
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={isReadMode ? "切换到编辑模式" : "切换到阅读模式"}
-            aria-pressed={isReadMode}
-            onClick={onToggleCanvasMode}
-          />
-        }>
-          {isReadMode ? <Pencil aria-hidden="true" /> : <BookOpen aria-hidden="true" />}
-        </TooltipTrigger>
-        <TooltipContent side="bottom">{isReadMode ? "切换到编辑模式" : "切换到阅读模式"}</TooltipContent>
-      </Tooltip>
-
-      {onOpenVersionHistory && (
+      <div role="group" aria-label="编辑视图模式" className="flex items-center rounded-lg bg-muted/65 p-0.5">
         <Tooltip>
-          <TooltipTrigger render={<Button variant="ghost" size="icon" aria-label="版本历史" onClick={onOpenVersionHistory} />}>
-            <History aria-hidden="true" />
+          <TooltipTrigger render={
+            <Button
+              variant={canvasMode === "source" ? "outline" : "ghost"}
+              size="icon-sm"
+              aria-label="MDX 源码模式"
+              aria-pressed={canvasMode === "source"}
+              onClick={() => onChangeCanvasMode("source")}
+            />
+          }>
+            <Code2 className="size-3.5" aria-hidden="true" />
           </TooltipTrigger>
-          <TooltipContent side="bottom">版本历史</TooltipContent>
+          <TooltipContent side="bottom">MDX 源码</TooltipContent>
         </Tooltip>
-      )}
-      {!isReadMode && (
+
+        <Tooltip>
+          <TooltipTrigger render={
+            <Button
+              variant={canvasMode === "split" ? "outline" : "ghost"}
+              size="icon-sm"
+              aria-label="源码与预览双栏模式"
+              aria-pressed={canvasMode === "split"}
+              onClick={() => onChangeCanvasMode("split")}
+            />
+          }>
+            <Columns2 className="size-3.5" aria-hidden="true" />
+          </TooltipTrigger>
+          <TooltipContent side="bottom">双栏预览</TooltipContent>
+        </Tooltip>
+
+        <Tooltip>
+          <TooltipTrigger render={
+            <Button
+              variant={canvasMode === "preview" ? "outline" : "ghost"}
+              size="icon-sm"
+              aria-label="纯阅读预览模式"
+              aria-pressed={canvasMode === "preview"}
+              onClick={() => onChangeCanvasMode("preview")}
+            />
+          }>
+            <BookOpen className="size-3.5" aria-hidden="true" />
+          </TooltipTrigger>
+          <TooltipContent side="bottom">阅读预览</TooltipContent>
+        </Tooltip>
+      </div>
+
+      {canvasMode !== "preview" && (
         <Tooltip>
           <TooltipTrigger render={
             <Button

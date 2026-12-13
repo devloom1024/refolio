@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   FileText,
   FolderKanban,
   Plus,
   X
 } from "lucide-react";
-import type { StudioProject } from "@core/contracts";
+import type { StudioMdxProject } from "../lib/workspace-project";
 import { Button } from "@refolio/ui/components/button";
 import { Input } from "@refolio/ui/components/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@refolio/ui/components/tooltip";
@@ -15,7 +15,8 @@ import { StudioHeader } from "./StudioHeader";
 type ProjectsTabBarProps = {
   macDesktop: boolean;
   activeTab: "all" | string;
-  openProjects: StudioProject[];
+  openProjects: StudioMdxProject[];
+  rightSlot?: ReactNode;
   onSelectAllProjects: () => void;
   onSelectProjectTab: (projectId: string) => void;
   onCloseProjectTab: (projectId: string) => void;
@@ -27,6 +28,7 @@ export function ProjectsTabBar({
   macDesktop,
   activeTab,
   openProjects,
+  rightSlot,
   onSelectAllProjects,
   onSelectProjectTab,
   onCloseProjectTab,
@@ -163,6 +165,11 @@ export function ProjectsTabBar({
           </Tooltip>
         )}
       </nav>
+      {rightSlot && (
+        <div className="flex shrink-0 items-center gap-1">
+          {rightSlot}
+        </div>
+      )}
     </StudioHeader>
   );
 }

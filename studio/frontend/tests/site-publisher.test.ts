@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { unzipSync, strFromU8 } from "fflate";
-import { DEFAULT_SITE_CONFIG, type SiteThemePack, type StudioProject } from "@core/contracts";
+import { DEFAULT_SITE_CONFIG, type SiteThemePack } from "@core/contracts";
+import { hydrateMdxPage, type StudioMdxProject } from "../src/lib/workspace-project";
 import { exportStaticSiteZipAsync, publishStaticSiteAsync } from "../src/loaders/site-publisher";
 
-const demoProject: StudioProject = {
-  schemaVersion: 3,
-  id: "proj-demo",
+const demoProject: StudioMdxProject = {
+  id: "fe-guide",
+  slug: "fe-guide",
   title: "前端工程化教程",
   description: "从零构建静态站",
-  slug: "fe-guide",
   publishStatus: "published",
   tags: ["前端", "架构"],
   createdAt: "2026-01-01T00:00:00Z",
@@ -18,20 +18,17 @@ const demoProject: StudioProject = {
       id: "sec-1",
       title: "入门篇",
       pages: [
-        {
-          id: "p-1",
-          title: "架构概览",
-          included: true,
-          blocks: [
-            { id: "b-1", kind: "markdown", markdown: "## 核心原则\n\n保持纯静态输出，零运维成本。" }
-          ]
-        }
+        hydrateMdxPage(
+          "arch-overview",
+          "---\ntitle: 架构概览\ndraft: false\n---\n\n## 核心原则\n\n保持纯静态输出，零运维成本。\n"
+        )
       ]
     }
-  ]
+  ],
+  widgets: {}
 };
 
-describe("Studio 静态站点发布器", () => {
+describe("Studio Workspace MDX 静态站点发布器", () => {
   it("支持将选定主题和品牌图片打包进可直接部署的 site-dist.zip", async () => {
     const theme: SiteThemePack = {
       version: 1, id: "notes", name: "实验笔记", preset: "editorial",
@@ -55,6 +52,7 @@ describe("Studio 静态站点发布器", () => {
     const bytes = new Uint8Array(await output.blob.arrayBuffer());
     const files = unzipSync(bytes);
     expect(files["index.html"]).toBeDefined();
+    expect(files["fe-guide/arch-overview.html"]).toBeDefined();
     expect(files["assets/site.css"]).toBeDefined();
     expect(files["assets/site-runtime.js"]).toBeDefined();
     expect(files["search-index.json"]).toBeDefined();

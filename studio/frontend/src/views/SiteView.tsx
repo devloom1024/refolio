@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import { ChevronDown, Download, ExternalLink, FileEdit } from "lucide-react";
-import type { SiteConfig, SourceConversation, StudioProject } from "@core/contracts";
-import { countProjectStats } from "@core/project";
+import type { SiteConfig, SourceConversation } from "@core/contracts";
+import { countWorkspaceProjectPages, type StudioMdxProject } from "../lib/workspace-project";
 import { slugify } from "@site/slug";
 import { Button, buttonVariants } from "@refolio/ui/components/button";
 import { Checkbox } from "@refolio/ui/components/checkbox";
@@ -28,18 +28,18 @@ type SiteViewProps = {
   macDesktop: boolean;
   loadStatus: StudioSnapshotStatus;
   onRetryLoad: () => Promise<void>;
-  projects: StudioProject[];
+  projects: StudioMdxProject[];
   sources: Record<string, SourceConversation>;
   initialConfig: SiteConfig;
   publishStatus: SitePublishStatus | null;
   backendMode: StudioBackendMode;
-  onSaveConfig: (config: SiteConfig, updatedProjects: StudioProject[]) => Promise<void>;
-  onPublish: (config: SiteConfig, updatedProjects: StudioProject[], selectedProjects: StudioProject[]) => Promise<void>;
-  onDownloadZip: (config: SiteConfig, updatedProjects: StudioProject[], selectedProjects: StudioProject[]) => Promise<void>;
+  onSaveConfig: (config: SiteConfig, updatedProjects: StudioMdxProject[]) => Promise<void>;
+  onPublish: (config: SiteConfig, updatedProjects: StudioMdxProject[], selectedProjects: StudioMdxProject[]) => Promise<void>;
+  onDownloadZip: (config: SiteConfig, updatedProjects: StudioMdxProject[], selectedProjects: StudioMdxProject[]) => Promise<void>;
   onOpenProject: (projectId: string) => void;
 };
 
-function getProjectDraft(project: StudioProject, autoSelect: boolean, hasPages: boolean): ProjectDraft {
+function getProjectDraft(project: StudioMdxProject, autoSelect: boolean, hasPages: boolean): ProjectDraft {
   return {
     included: hasPages && (autoSelect || project.publishStatus === "published"),
     slug: project.slug || slugify(project.title, "tutorial"),
@@ -48,7 +48,7 @@ function getProjectDraft(project: StudioProject, autoSelect: boolean, hasPages: 
   };
 }
 
-function applyProjectDraft(project: StudioProject, draft: ProjectDraft): StudioProject {
+function applyProjectDraft(project: StudioMdxProject, draft: ProjectDraft): StudioMdxProject {
   const tags = draft.tagsText.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean);
   const slug = draft.slug.trim() ? slugify(draft.slug.trim(), "tutorial") : project.slug || slugify(project.title, "tutorial");
   const publishStatus = draft.included ? "published" : "draft";
@@ -106,12 +106,12 @@ function SiteEditor({
   const catalog = useMemo(() => {
     const autoSelect = !initialConfig.projectSelectionConfigured && !projects.some((project) => project.publishStatus === "published");
     return projects.map((project) => {
-      const pages = countProjectStats(project).includedPages;
+      const pages = countWorkspaceProjectPages(project).publishedPages;
       const defaults = getProjectDraft(project, autoSelect, pages > 0);
       const draft = { ...defaults, ...edits[project.id] };
       if (pages === 0) draft.included = false;
       if (draft.entryPageId && !project.sections.some((section) =>
-        section.pages.some((page) => page.id === draft.entryPageId && page.included !== false)
+        section.pages.some((page) => page.id === draft.entryPageId && !page.draft)
       )) draft.entryPageId = "";
       return { project, pages, defaults, draft };
     });
@@ -214,7 +214,7 @@ function SiteEditor({
                         <Checkbox id={id} checked={draft.included} disabled={!pageCount || Boolean(busy)}
                           onCheckedChange={(included) => updateDraft(project.id, { included })} />
                         <label htmlFor={id} className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden py-1.5 font-medium">
-                          <ProjectMark title={project.title} logo={project.logo} className="size-5 rounded-sm text-xs" />
+                          <ProjectMark title={project.title} logo={project.logo} logoPath={project.logoPath} className="size-5 rounded-sm text-xs" />
                           <span className="truncate" title={project.title}>{project.title || "未命名项目"}</span>
                         </label>
                         <Button size="sm" variant="ghost" aria-label={`${expanded ? "收起" : "展开"}${project.title || "项目"}的发布设置`}
@@ -240,7 +240,7 @@ function SiteEditor({
                               <NativeSelect className="w-full" disabled={!pageCount || Boolean(busy)} value={draft.entryPageId}
                                 onChange={(event) => updateDraft(project.id, { entryPageId: event.target.value })}>
                                 <NativeSelectOption value="">第一篇已选文章</NativeSelectOption>
-                                {project.sections.flatMap((section) => section.pages.filter((page) => page.included !== false).map((page) =>
+                                {project.sections.flatMap((section) => section.pages.filter((page) => !page.draft).map((page) =>
                                   <NativeSelectOption key={page.id} value={page.id}>{page.title}</NativeSelectOption>
                                 ))}
                               </NativeSelect>

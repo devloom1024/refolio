@@ -462,6 +462,26 @@
   line-height: 1.72;
 }
 
+.studio-mdx-preview {
+  --site-text: var(--dil-text);
+  --site-text-secondary: var(--dil-muted);
+  --site-text-muted: var(--dil-subtle);
+  --site-border: var(--dil-border);
+  --site-border-strong: var(--dil-border-strong);
+  --site-bg-subtle: var(--dil-surface);
+  --site-surface: var(--dil-card-bg);
+  --site-code-bg: var(--dil-surface);
+  --site-inline-code-bg: var(--dil-surface-3);
+  --site-accent: var(--dil-accent);
+  --site-font-sans: var(--font-sans);
+  --site-font-display: var(--font-sans);
+  --site-font-mono: var(--font-mono);
+  --site-prose-size: 15px;
+  --site-prose-leading: 1.72;
+  --site-prose-gap: 14px;
+  --site-radius: 12px;
+}
+
 .studio-preview-slot:not([data-preview-pending]) {
   content-visibility: auto;
 }
