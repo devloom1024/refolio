@@ -3,7 +3,11 @@ import {
   ArrowDown,
   ArrowUp,
   ChevronLeft,
+  Copy,
   Download,
+  Eye,
+  EyeOff,
+  FilePlus2,
   FileText,
   Folder,
   FolderOpen,
@@ -17,6 +21,13 @@ import {
 import type { StudioMdxProject } from "../lib/workspace-project";
 import { Button } from "@refolio/ui/components/button";
 import { Collapsible, CollapsibleContent } from "@refolio/ui/components/collapsible";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger
+} from "@refolio/ui/components/context-menu";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -48,12 +59,13 @@ type OutlineSidebarProps = {
   onDeleteSection: (sectionId: string) => void;
   onAddPage: (sectionId: string, afterPageId?: string) => void;
   onRenamePage: (pageId: string, title: string) => void;
+  onTogglePageDraft?: (pageId: string, nextDraft: boolean) => void;
   onDeletePage: (pageId: string) => void;
   onMovePage: (pageId: string, targetSectionId: string, targetIndex?: number) => void;
   onOpenQuickInit: () => void;
 };
 
-const OUTLINE_MENU_CLASS = "w-40 [&_[data-slot=dropdown-menu-item]]:text-xs/5";
+const OUTLINE_MENU_CLASS = "w-44 [&_[data-slot=dropdown-menu-item]]:text-xs/5 [&_[data-slot=context-menu-item]]:text-xs/5";
 
 export function OutlineSidebar({
   open,
@@ -73,6 +85,7 @@ export function OutlineSidebar({
   onDeleteSection,
   onAddPage,
   onRenamePage,
+  onTogglePageDraft,
   onDeletePage,
   onMovePage,
   onOpenQuickInit
@@ -207,7 +220,10 @@ export function OutlineSidebar({
         </div>
 
         {/* Section -> Page Outline Tree */}
-        <div className="studio-scroll-region min-h-0 flex-1 space-y-2.5 overflow-y-auto px-2 py-2.5">
+        <ContextMenu>
+          <ContextMenuTrigger
+            render={<div className="studio-scroll-region min-h-0 flex-1 space-y-2.5 overflow-y-auto px-2 py-2.5" />}
+          >
           {project.sections.length === 0 ? (
             <div className="rounded-xl border border-dashed border-border bg-background/70 px-3.5 py-7 text-center">
               <p className="text-xs font-medium text-foreground">暂无章节目录</p>
@@ -248,7 +264,10 @@ export function OutlineSidebar({
                     isSectionDrop ? "bg-accent/60 ring-1 ring-primary/40" : ""
                   }`}
                 >
-                  <div className="studio-outline-row flex min-h-7 items-center gap-1 rounded-md ps-1.5 pe-1 hover:bg-sidebar-accent/55">
+                  <ContextMenu>
+                    <ContextMenuTrigger
+                      render={<div className="studio-outline-row flex min-h-7 items-center gap-1 rounded-md ps-1.5 pe-1 hover:bg-sidebar-accent/55" />}
+                    >
                     <button
                       type="button"
                       onClick={() => onToggleSectionCollapsed(section.id)}
@@ -352,7 +371,53 @@ export function OutlineSidebar({
                         </DropdownMenu>
                       </div>
                     )}
-                  </div>
+                    </ContextMenuTrigger>
+                    <ContextMenuContent className={OUTLINE_MENU_CLASS}>
+                      <ContextMenuItem onClick={() => onAddPage(section.id)}>
+                        <FilePlus2 className="size-3.5" aria-hidden="true" />
+                        <span>新建页面</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem
+                        onClick={() => {
+                          setEditingSectionId(section.id);
+                          setSectionDraft(section.title);
+                        }}
+                      >
+                        <Pencil className="size-3.5" aria-hidden="true" />
+                        <span>重命名分组</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem onClick={() => onToggleSectionCollapsed(section.id)}>
+                        {section.collapsed
+                          ? <FolderOpen className="size-3.5" aria-hidden="true" />
+                          : <Folder className="size-3.5" aria-hidden="true" />}
+                        <span>{section.collapsed ? "展开分组" : "折叠分组"}</span>
+                      </ContextMenuItem>
+                      {secIdx > 0 && (
+                        <ContextMenuItem onClick={() => onReorderSection(secIdx, secIdx - 1)}>
+                          <ArrowUp className="size-3.5" aria-hidden="true" />
+                          <span>分组上移</span>
+                        </ContextMenuItem>
+                      )}
+                      {secIdx < project.sections.length - 1 && (
+                        <ContextMenuItem onClick={() => onReorderSection(secIdx, secIdx + 1)}>
+                          <ArrowDown className="size-3.5" aria-hidden="true" />
+                          <span>分组下移</span>
+                        </ContextMenuItem>
+                      )}
+                      {project.sections.length > 1 && (
+                        <>
+                          <ContextMenuSeparator />
+                          <ContextMenuItem
+                            variant="destructive"
+                            onClick={() => onDeleteSection(section.id)}
+                          >
+                            <Trash2 className="size-3.5" aria-hidden="true" />
+                            <span>删除分组</span>
+                          </ContextMenuItem>
+                        </>
+                      )}
+                    </ContextMenuContent>
+                  </ContextMenu>
 
                   <Collapsible
                     open={!section.collapsed}
@@ -375,29 +440,33 @@ export function OutlineSidebar({
                           const isDropBefore = dropTarget?.sectionId === section.id && dropTarget.index === pageIdx;
 
                           return (
-                            <div
-                              key={page.id}
-                              data-current={isActive ? "" : undefined}
-                              data-dragging={dragPageId === page.id ? "" : undefined}
-                              onDragOver={(e) => {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                if (dragPageId && dragPageId !== page.id) {
-                                  setDropTarget({ sectionId: section.id, index: pageIdx });
+                            <ContextMenu key={page.id}>
+                              <ContextMenuTrigger
+                                render={
+                                  <div
+                                    data-current={isActive ? "" : undefined}
+                                    data-dragging={dragPageId === page.id ? "" : undefined}
+                                    onDragOver={(e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      if (dragPageId && dragPageId !== page.id) {
+                                        setDropTarget({ sectionId: section.id, index: pageIdx });
+                                      }
+                                    }}
+                                    onDrop={(e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      const id = e.dataTransfer.getData("text/plain") || dragPageId;
+                                      if (id && id !== page.id) onMovePage(id, section.id, pageIdx);
+                                      setDragPageId(null);
+                                      setDropTarget(null);
+                                    }}
+                                    className={`studio-outline-row relative flex min-h-7 items-center gap-0.5 rounded-md pe-1 text-xs text-sidebar-foreground hover:bg-sidebar-accent/55 data-current:bg-sidebar-accent/55 ${
+                                      isDropBefore ? "before:pointer-events-none before:absolute before:inset-x-0 before:top-0 before:h-0.5 before:bg-primary" : ""
+                                    } ${!included ? "opacity-45 line-through" : ""}`}
+                                  />
                                 }
-                              }}
-                              onDrop={(e) => {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                const id = e.dataTransfer.getData("text/plain") || dragPageId;
-                                if (id && id !== page.id) onMovePage(id, section.id, pageIdx);
-                                setDragPageId(null);
-                                setDropTarget(null);
-                              }}
-                              className={`studio-outline-row relative flex min-h-7 items-center gap-0.5 rounded-md pe-1 text-xs text-sidebar-foreground hover:bg-sidebar-accent/55 data-current:bg-sidebar-accent/55 ${
-                                isDropBefore ? "before:pointer-events-none before:absolute before:inset-x-0 before:top-0 before:h-0.5 before:bg-primary" : ""
-                              } ${!included ? "opacity-45 line-through" : ""}`}
-                            >
+                              >
                               <span
                                 draggable={editingPageId !== page.id}
                                 aria-hidden="true"
@@ -492,6 +561,14 @@ export function OutlineSidebar({
                                         <Pencil className="size-3.5" aria-hidden="true" />
                                         <span>重命名页面</span>
                                       </DropdownMenuItem>
+                                      {onTogglePageDraft && (
+                                        <DropdownMenuItem onClick={() => onTogglePageDraft(page.id, !page.draft)}>
+                                          {page.draft
+                                            ? <Eye className="size-3.5" aria-hidden="true" />
+                                            : <EyeOff className="size-3.5" aria-hidden="true" />}
+                                          <span>{page.draft ? "取消草稿（参与发布）" : "标记为草稿"}</span>
+                                        </DropdownMenuItem>
+                                      )}
                                       <DropdownMenuSeparator />
                                       <DropdownMenuItem
                                         variant="destructive"
@@ -504,7 +581,49 @@ export function OutlineSidebar({
                                   </DropdownMenu>
                                 </div>
                               )}
-                            </div>
+                              </ContextMenuTrigger>
+                              <ContextMenuContent className={OUTLINE_MENU_CLASS}>
+                                <ContextMenuItem
+                                  onClick={() => {
+                                    setEditingPageId(page.id);
+                                    setPageDraft(page.title);
+                                  }}
+                                >
+                                  <Pencil className="size-3.5" aria-hidden="true" />
+                                  <span>重命名页面</span>
+                                </ContextMenuItem>
+                                <ContextMenuItem onClick={() => onAddPage(section.id, page.id)}>
+                                  <FilePlus2 className="size-3.5" aria-hidden="true" />
+                                  <span>在下方新建页面</span>
+                                </ContextMenuItem>
+                                {onTogglePageDraft && (
+                                  <ContextMenuItem onClick={() => onTogglePageDraft(page.id, !page.draft)}>
+                                    {page.draft
+                                      ? <Eye className="size-3.5" aria-hidden="true" />
+                                      : <EyeOff className="size-3.5" aria-hidden="true" />}
+                                    <span>{page.draft ? "取消草稿（参与发布）" : "标记为草稿"}</span>
+                                  </ContextMenuItem>
+                                )}
+                                <ContextMenuItem
+                                  onClick={() => {
+                                    if (navigator.clipboard?.writeText) {
+                                      void navigator.clipboard.writeText(`${page.slug}.mdx`).catch(() => {});
+                                    }
+                                  }}
+                                >
+                                  <Copy className="size-3.5" aria-hidden="true" />
+                                  <span>复制文件名</span>
+                                </ContextMenuItem>
+                                <ContextMenuSeparator />
+                                <ContextMenuItem
+                                  variant="destructive"
+                                  onClick={() => onDeletePage(page.id)}
+                                >
+                                  <Trash2 className="size-3.5" aria-hidden="true" />
+                                  <span>删除页面</span>
+                                </ContextMenuItem>
+                              </ContextMenuContent>
+                            </ContextMenu>
                           );
                         })
                       )}
@@ -515,7 +634,18 @@ export function OutlineSidebar({
               );
             })
           )}
-        </div>
+          </ContextMenuTrigger>
+          <ContextMenuContent className={OUTLINE_MENU_CLASS}>
+            <ContextMenuItem onClick={() => onAddSection(`分组 ${project.sections.length + 1}`)}>
+              <Plus className="size-3.5" aria-hidden="true" />
+              <span>新建分组</span>
+            </ContextMenuItem>
+            <ContextMenuItem disabled={sourceCount === 0} onClick={onOpenQuickInit}>
+              <Sparkles className="size-3.5" aria-hidden="true" />
+              <span>从素材库生成目录</span>
+            </ContextMenuItem>
+          </ContextMenuContent>
+        </ContextMenu>
         </aside>
       </div>
 

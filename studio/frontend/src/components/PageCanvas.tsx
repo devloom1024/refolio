@@ -1,16 +1,32 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import {
   AlertTriangle,
+  Bold,
+  CheckSquare,
+  ChevronDown,
+  Clipboard,
   Code,
+  Copy,
+  FileCode2,
   FilePlus2,
+  Heading,
   ImagePlus,
   Images,
   Info,
+  Italic,
+  Link2,
+  List,
+  ListOrdered,
   ListTree,
+  Minus,
+  Plus,
+  Quote,
+  Scissors,
   Sigma,
   SlidersHorizontal,
   Sparkles,
+  Table2,
   Upload
 } from "lucide-react";
 import type { InteractiveData } from "@core/contracts";
@@ -20,10 +36,43 @@ import { shadcnDilControls } from "@refolio/ui/dil-controls";
 import { renderMdxPageToHtml } from "@site/render-mdx";
 import { Button } from "@refolio/ui/components/button";
 import { Checkbox } from "@refolio/ui/components/checkbox";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuShortcut,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
+  ContextMenuTrigger
+} from "@refolio/ui/components/context-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger
+} from "@refolio/ui/components/dropdown-menu";
 import { Input } from "@refolio/ui/components/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@refolio/ui/components/popover";
+import { Separator } from "@refolio/ui/components/separator";
 import { Textarea } from "@refolio/ui/components/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@refolio/ui/components/tooltip";
+import {
+  applyHeadingLevel,
+  insertBlockSnippet,
+  insertFigureSnippet,
+  insertGallerySnippet,
+  insertLinkSyntax,
+  insertOrWrapCallout,
+  insertOrWrapCodeBlock,
+  insertOrWrapMathBlock,
+  insertTableSnippet,
+  toggleLinePrefix,
+  wrapInlineSyntax,
+  type CalloutVariant,
+  type TextEditResult
+} from "../lib/mdx-edit-actions";
 import type { PageHeadingItem } from "../lib/page-outline";
 import {
   clampPaneWidth,
@@ -303,6 +352,8 @@ export function PageCanvas({
   const [titleDraft, setTitleDraft] = useState("");
   const [uploadingImage, setUploadingImage] = useState(false);
   const [tocOpen, setTocOpen] = useState(true);
+  const [contextHasSelection, setContextHasSelection] = useState(false);
+  const contextSelectionRef = useRef<{ start: number; end: number } | null>(null);
   const syncLockRef = useRef<{ owner: "editor" | "preview" | "toc" | null; until: number }>({
     owner: null,
     until: 0
@@ -395,42 +446,147 @@ export function PageCanvas({
     ta.scrollTop = targetY;
   }, [activePage, pageHeadings, sourceHeadings]);
 
-  const insertSnippet = useCallback((snippet: string) => {
+  const applyTextEdit = useCallback((
+    transform: (raw: string, start: number, end: number) => TextEditResult,
+    explicitRange?: { start: number; end: number } | null
+  ) => {
     if (!activePage) return;
     const ta = textareaRef.current;
     const raw = activePage.rawMdx;
-    if (!ta) {
-      const sep = raw.endsWith("\n\n") ? "" : (raw.endsWith("\n") ? "\n" : "\n\n");
-      onUpdatePageMdx(activePage.slug, `${raw}${sep}${snippet}\n`);
-      return;
+    let start = explicitRange ? explicitRange.start : (ta?.selectionStart ?? raw.length);
+    let end = explicitRange ? explicitRange.end : (ta?.selectionEnd ?? raw.length);
+    // Avoid accidentally inserting above YAML frontmatter when clicking toolbar before focusing textarea
+    if (!explicitRange && start === 0 && end === 0 && document.activeElement !== ta && /^---\r?\n/.test(raw)) {
+      start = raw.length;
+      end = raw.length;
     }
-    const start = ta.selectionStart ?? raw.length;
-    const end = ta.selectionEnd ?? raw.length;
-    const before = raw.slice(0, start);
-    const after = raw.slice(end);
-    const lead = before.length === 0 || before.endsWith("\n\n") ? "" : (before.endsWith("\n") ? "\n" : "\n\n");
-    const trail = after.startsWith("\n") || after.length === 0 ? "\n" : "\n\n";
-    const next = `${before}${lead}${snippet}${trail}${after}`;
-    onUpdatePageMdx(activePage.slug, next);
-    const nextCursor = before.length + lead.length + snippet.length;
-    requestAnimationFrame(() => {
-      ta.focus();
-      ta.setSelectionRange(nextCursor, nextCursor);
-    });
+    const result = transform(raw, start, end);
+    onUpdatePageMdx(activePage.slug, result.value);
+    contextSelectionRef.current = null;
+    if (ta) {
+      requestAnimationFrame(() => {
+        ta.focus({ preventScroll: true });
+        ta.setSelectionRange(result.selectionStart, result.selectionEnd);
+      });
+    }
   }, [activePage, onUpdatePageMdx]);
 
-  const handleUploadImage = async (file: File) => {
+  const handleUploadImage = useCallback(async (file: File, explicitRange?: { start: number; end: number } | null) => {
     if (!activePage) return;
     setUploadingImage(true);
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const uploaded = await uploadAssetBytes(bytes, file.type || "image/png");
       const alt = file.name.replace(/\.[^.]+$/, "").replace(/[\[\]\r\n]/g, " ").trim() || "图片";
-      insertSnippet(`![${alt}](../../${uploaded.path})`);
+      applyTextEdit((raw, s, e) => insertBlockSnippet(raw, s, e, `![${alt}](../../${uploaded.path})`), explicitRange);
     } finally {
       setUploadingImage(false);
     }
-  };
+  }, [activePage, applyTextEdit]);
+
+  const handleEditorPaste = useCallback((event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = Array.from(event.clipboardData?.items || []);
+    const imageItem = items.find((item) => item.kind === "file" && item.type.startsWith("image/"));
+    const file = imageItem?.getAsFile() || Array.from(event.clipboardData?.files || []).find((f) => f.type.startsWith("image/"));
+    if (!file) return;
+    event.preventDefault();
+    const ta = event.currentTarget;
+    void handleUploadImage(file, { start: ta.selectionStart ?? 0, end: ta.selectionEnd ?? 0 });
+  }, [handleUploadImage]);
+
+  const handleEditorDrop = useCallback((event: DragEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(event.dataTransfer?.files || []);
+    const imageFile = files.find((f) => f.type.startsWith("image/"));
+    if (!imageFile) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const ta = event.currentTarget;
+    void handleUploadImage(imageFile, { start: ta.selectionStart ?? ta.value.length, end: ta.selectionEnd ?? ta.value.length });
+  }, [handleUploadImage]);
+
+  const writeClipboardText = useCallback(async (text: string) => {
+    if (!text) return;
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text).catch(() => {});
+    }
+  }, []);
+
+  const handleContextCut = useCallback(() => {
+    if (!activePage) return;
+    const range = contextSelectionRef.current;
+    const ta = textareaRef.current;
+    const start = range?.start ?? ta?.selectionStart ?? 0;
+    const end = range?.end ?? ta?.selectionEnd ?? 0;
+    if (end <= start) return;
+    const selected = activePage.rawMdx.slice(start, end);
+    void writeClipboardText(selected);
+    applyTextEdit((raw, s, e) => ({
+      value: `${raw.slice(0, s)}${raw.slice(e)}`,
+      selectionStart: s,
+      selectionEnd: s
+    }), { start, end });
+  }, [activePage, applyTextEdit, writeClipboardText]);
+
+  const handleContextCopy = useCallback(() => {
+    if (!activePage) return;
+    const range = contextSelectionRef.current;
+    const ta = textareaRef.current;
+    const start = range?.start ?? ta?.selectionStart ?? 0;
+    const end = range?.end ?? ta?.selectionEnd ?? 0;
+    if (end <= start) return;
+    void writeClipboardText(activePage.rawMdx.slice(start, end));
+  }, [activePage, writeClipboardText]);
+
+  const handleContextPaste = useCallback(async () => {
+    if (!activePage) return;
+    const range = contextSelectionRef.current;
+    const ta = textareaRef.current;
+    const start = range?.start ?? ta?.selectionStart ?? activePage.rawMdx.length;
+    const end = range?.end ?? ta?.selectionEnd ?? activePage.rawMdx.length;
+
+    // Prefer pasted image from clipboard when available
+    if (navigator.clipboard?.read) {
+      try {
+        const clipItems = await navigator.clipboard.read();
+        for (const item of clipItems) {
+          const imgType = item.types.find((t) => t.startsWith("image/"));
+          if (imgType) {
+            const blob = await item.getType(imgType);
+            const ext = imgType.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "png";
+            const file = new File([blob], `pasted.${ext}`, { type: imgType });
+            await handleUploadImage(file, { start, end });
+            return;
+          }
+        }
+      } catch {
+        // Fall back to readText when clipboard.read permission or API is unavailable
+      }
+    }
+
+    if (navigator.clipboard?.readText) {
+      try {
+        const text = await navigator.clipboard.readText();
+        if (text) {
+          applyTextEdit((raw, s, e) => ({
+            value: `${raw.slice(0, s)}${text}${raw.slice(e)}`,
+            selectionStart: s + text.length,
+            selectionEnd: s + text.length
+          }), { start, end });
+        }
+      } catch {
+        // Ignore clipboard read rejection
+      }
+    }
+  }, [activePage, applyTextEdit, handleUploadImage]);
+
+  const handleContextSelectAll = useCallback(() => {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    requestAnimationFrame(() => {
+      ta.focus({ preventScroll: true });
+      ta.select();
+    });
+  }, []);
 
   const commitTitle = () => {
     if (activePage && titleDraft.trim() && titleDraft.trim() !== activePage.title) {
@@ -649,95 +805,519 @@ export function PageCanvas({
         </div>
       </header>
 
-      {/* Subtle Quick Insert Bar (in Source / Split modes) */}
+      {/* Compact Grouped Formatting & MDX Insert Bar (in Source / Split modes) */}
       {mode !== "preview" && (
         <div
           role="toolbar"
-          aria-label="快捷插入 MDX 组件"
-          className="flex shrink-0 flex-wrap items-center gap-1 border-b border-(--studio-chrome-border) px-4 py-1"
+          aria-label="快捷格式化与插入 MDX 组件"
+          className="flex shrink-0 flex-wrap items-center gap-0.5 border-b border-(--studio-chrome-border) px-3 py-1"
         >
+          {/* Group 1: Inline formatting & headings */}
+          <DropdownMenu>
+            <Tooltip>
+              <TooltipTrigger render={
+                <DropdownMenuTrigger render={
+                  <Button type="button" variant="ghost" size="xs" aria-label="标题级别" className="gap-0.5 px-1.5" />
+                }>
+                  <Heading className="size-3.5" aria-hidden="true" />
+                  <ChevronDown className="size-3 text-muted-foreground" aria-hidden="true" />
+                </DropdownMenuTrigger>
+              } />
+              <TooltipContent side="bottom">标题级别</TooltipContent>
+            </Tooltip>
+            <DropdownMenuContent align="start" className="w-32 [&_[data-slot=dropdown-menu-item]]:text-xs">
+              <DropdownMenuItem onClick={() => applyTextEdit((raw, s, e) => applyHeadingLevel(raw, s, e, 2))}>
+                <span className="font-mono text-[11px] text-muted-foreground">H2</span>
+                <span>二级标题</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => applyTextEdit((raw, s, e) => applyHeadingLevel(raw, s, e, 3))}>
+                <span className="font-mono text-[11px] text-muted-foreground">H3</span>
+                <span>三级标题</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => applyTextEdit((raw, s, e) => applyHeadingLevel(raw, s, e, 4))}>
+                <span className="font-mono text-[11px] text-muted-foreground">H4</span>
+                <span>四级标题</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <Tooltip>
+            <TooltipTrigger render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label="加粗"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => applyTextEdit((raw, s, e) => wrapInlineSyntax(raw, s, e, "**", "**", "加粗文本"))}
+              />
+            }>
+              <Bold className="size-3.5" aria-hidden="true" />
+            </TooltipTrigger>
+            <TooltipContent side="bottom">加粗（⌘B）</TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label="斜体"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => applyTextEdit((raw, s, e) => wrapInlineSyntax(raw, s, e, "*", "*", "斜体文本"))}
+              />
+            }>
+              <Italic className="size-3.5" aria-hidden="true" />
+            </TooltipTrigger>
+            <TooltipContent side="bottom">斜体（⌘I）</TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label="行内代码"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => applyTextEdit((raw, s, e) => wrapInlineSyntax(raw, s, e, "`", "`", "code"))}
+              />
+            }>
+              <Code className="size-3.5" aria-hidden="true" />
+            </TooltipTrigger>
+            <TooltipContent side="bottom">行内代码（⌘E）</TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label="链接"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => applyTextEdit((raw, s, e) => insertLinkSyntax(raw, s, e))}
+              />
+            }>
+              <Link2 className="size-3.5" aria-hidden="true" />
+            </TooltipTrigger>
+            <TooltipContent side="bottom">插入链接（⌘K）</TooltipContent>
+          </Tooltip>
+
+          <Separator orientation="vertical" className="mx-1 h-4" />
+
+          {/* Group 2: Markdown block structures */}
+          <DropdownMenu>
+            <Tooltip>
+              <TooltipTrigger render={
+                <DropdownMenuTrigger render={
+                  <Button type="button" variant="ghost" size="xs" aria-label="列表" className="gap-0.5 px-1.5" />
+                }>
+                  <List className="size-3.5" aria-hidden="true" />
+                  <ChevronDown className="size-3 text-muted-foreground" aria-hidden="true" />
+                </DropdownMenuTrigger>
+              } />
+              <TooltipContent side="bottom">列表</TooltipContent>
+            </Tooltip>
+            <DropdownMenuContent align="start" className="w-32 [&_[data-slot=dropdown-menu-item]]:text-xs">
+              <DropdownMenuItem onClick={() => applyTextEdit((raw, s, e) => toggleLinePrefix(raw, s, e, "ul"))}>
+                <List className="size-3.5" aria-hidden="true" />
+                <span>无序列表</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => applyTextEdit((raw, s, e) => toggleLinePrefix(raw, s, e, "ol"))}>
+                <ListOrdered className="size-3.5" aria-hidden="true" />
+                <span>有序列表</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => applyTextEdit((raw, s, e) => toggleLinePrefix(raw, s, e, "task"))}>
+                <CheckSquare className="size-3.5" aria-hidden="true" />
+                <span>任务清单</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <Tooltip>
+            <TooltipTrigger render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label="引用块"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => applyTextEdit((raw, s, e) => toggleLinePrefix(raw, s, e, "quote"))}
+              />
+            }>
+              <Quote className="size-3.5" aria-hidden="true" />
+            </TooltipTrigger>
+            <TooltipContent side="bottom">引用块</TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label="表格"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => applyTextEdit((raw, s, e) => insertTableSnippet(raw, s, e))}
+              />
+            }>
+              <Table2 className="size-3.5" aria-hidden="true" />
+            </TooltipTrigger>
+            <TooltipContent side="bottom">插入表格</TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label="分割线"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => applyTextEdit((raw, s, e) => insertBlockSnippet(raw, s, e, "---"))}
+              />
+            }>
+              <Minus className="size-3.5" aria-hidden="true" />
+            </TooltipTrigger>
+            <TooltipContent side="bottom">分割线</TooltipContent>
+          </Tooltip>
+
+          <Separator orientation="vertical" className="mx-1 h-4" />
+
+          {/* Group 3: Refolio MDX components */}
+          <DropdownMenu>
+            <DropdownMenuTrigger render={
+              <Button type="button" variant="ghost" size="xs" className="gap-1">
+                <Info className="size-3.5" aria-hidden="true" />
+                <span>提示块</span>
+                <ChevronDown className="size-3 text-muted-foreground" aria-hidden="true" />
+              </Button>
+            } />
+            <DropdownMenuContent align="start" className="w-36 [&_[data-slot=dropdown-menu-item]]:text-xs">
+              {([
+                { variant: "tip", label: "提示 (Tip)" },
+                { variant: "note", label: "备注 (Note)" },
+                { variant: "info", label: "说明 (Info)" },
+                { variant: "warning", label: "注意 (Warning)" }
+              ] as Array<{ variant: CalloutVariant; label: string }>).map((item) => (
+                <DropdownMenuItem
+                  key={item.variant}
+                  onClick={() => applyTextEdit((raw, s, e) => insertOrWrapCallout(raw, s, e, item.variant))}
+                >
+                  <span>{item.label}</span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <Tooltip>
+            <TooltipTrigger render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                disabled={uploadingImage}
+                onClick={() => imageInputRef.current?.click()}
+              />
+            }>
+              <ImagePlus data-icon="inline-start" aria-hidden="true" />
+              {uploadingImage ? "上传中…" : "图片"}
+            </TooltipTrigger>
+            <TooltipContent side="bottom">上传图片（也支持在编辑区直接 ⌘V 粘贴或拖入）</TooltipContent>
+          </Tooltip>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger render={
+              <Button type="button" variant="ghost" size="xs" className="gap-1">
+                <Sigma className="size-3.5" aria-hidden="true" />
+                <span>公式</span>
+                <ChevronDown className="size-3 text-muted-foreground" aria-hidden="true" />
+              </Button>
+            } />
+            <DropdownMenuContent align="start" className="w-36 [&_[data-slot=dropdown-menu-item]]:text-xs">
+              <DropdownMenuItem onClick={() => applyTextEdit((raw, s, e) => wrapInlineSyntax(raw, s, e, "$", "$", "E = mc^2"))}>
+                <span>行内公式 ($...$)</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => applyTextEdit((raw, s, e) => insertOrWrapMathBlock(raw, s, e))}>
+                <span>块级公式 ($$...$$)</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
           <Button
             type="button"
             variant="ghost"
             size="xs"
-            onClick={() => insertSnippet('<Callout type="tip" title="提示">\n  在这里补充重点说明。\n</Callout>')}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => applyTextEdit((raw, s, e) => insertOrWrapCodeBlock(raw, s, e))}
           >
-            <Info data-icon="inline-start" aria-hidden="true" />
-            提示块
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            disabled={uploadingImage}
-            onClick={() => imageInputRef.current?.click()}
-          >
-            <ImagePlus data-icon="inline-start" aria-hidden="true" />
-            {uploadingImage ? "上传中…" : "图片"}
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={() => insertSnippet('<ImageGallery layout="bento" caption="图集说明">\n  <Image src="../../assets/placeholder.png" alt="图片 1" />\n</ImageGallery>')}
-          >
-            <Images data-icon="inline-start" aria-hidden="true" />
-            图集
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={() => insertSnippet("$$\nE = mc^2\n$$")}
-          >
-            <Sigma data-icon="inline-start" aria-hidden="true" />
-            公式
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={() => insertSnippet('```ts title="example.ts"\n// code\n```')}
-          >
-            <Code data-icon="inline-start" aria-hidden="true" />
+            <FileCode2 data-icon="inline-start" aria-hidden="true" />
             代码块
           </Button>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger render={
+              <Button type="button" variant="ghost" size="xs" aria-label="更多组件" className="gap-1">
+                <Plus className="size-3.5" aria-hidden="true" />
+                <span>更多</span>
+              </Button>
+            } />
+            <DropdownMenuContent align="start" className="w-40 [&_[data-slot=dropdown-menu-item]]:text-xs">
+              <DropdownMenuItem onClick={() => applyTextEdit((raw, s, e) => insertGallerySnippet(raw, s, e))}>
+                <Images className="size-3.5" aria-hidden="true" />
+                <span>图集 (&lt;ImageGallery&gt;)</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => applyTextEdit((raw, s, e) => insertFigureSnippet(raw, s, e))}>
+                <ImagePlus className="size-3.5" aria-hidden="true" />
+                <span>带图注图片 (&lt;Figure&gt;)</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       )}
 
       {/* Main Content Area: Source / Split / Preview */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {mode !== "preview" && (
-          <div className={cn(
-            "flex min-h-0 min-w-0 flex-1 flex-col",
-            mode === "split" && "border-e border-(--studio-chrome-border)"
-          )}>
-            <textarea
-              ref={textareaRef}
-              value={activePage.rawMdx}
-              onChange={(e) => onUpdatePageMdx(activePage.slug, e.target.value)}
-              onScroll={() => syncScrollFrom("editor")}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey) {
-                  e.preventDefault();
+          <ContextMenu>
+            <ContextMenuTrigger
+              render={
+                <div className={cn(
+                  "flex min-h-0 min-w-0 flex-1 flex-col select-text",
+                  mode === "split" && "border-e border-(--studio-chrome-border)"
+                )} />
+              }
+            >
+              <textarea
+                ref={textareaRef}
+                value={activePage.rawMdx}
+                onChange={(e) => onUpdatePageMdx(activePage.slug, e.target.value)}
+                onScroll={() => syncScrollFrom("editor")}
+                onPaste={handleEditorPaste}
+                onDragOver={(e) => {
+                  const hasImage = Array.from(e.dataTransfer?.items || []).some((it) => it.kind === "file" && it.type.startsWith("image/"));
+                  if (hasImage) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }
+                }}
+                onDrop={handleEditorDrop}
+                onContextMenu={(e) => {
+                  // Hold Shift + Right-Click to fall through to native browser/OS menu
+                  if (e.shiftKey) {
+                    e.stopPropagation();
+                    return;
+                  }
                   const ta = e.currentTarget;
-                  const start = ta.selectionStart;
-                  const end = ta.selectionEnd;
-                  const val = activePage.rawMdx;
-                  const next = `${val.slice(0, start)}  ${val.slice(end)}`;
-                  onUpdatePageMdx(activePage.slug, next);
-                  requestAnimationFrame(() => {
-                    ta.setSelectionRange(start + 2, start + 2);
-                  });
-                }
-              }}
-              spellCheck={false}
-              aria-label="MDX 源码编辑器"
-              placeholder="在此编写标准 Markdown 与 MDX 组件（<Callout>、<ImageGallery>、<DilWidget>）…"
-              className="studio-scroll-region min-h-0 w-full flex-1 resize-none bg-background px-6 py-5 font-mono text-[13.5px] leading-relaxed text-foreground outline-none placeholder:text-muted-foreground/60"
-            />
-          </div>
+                  const start = ta.selectionStart ?? 0;
+                  const end = ta.selectionEnd ?? 0;
+                  contextSelectionRef.current = { start, end };
+                  setContextHasSelection(end > start);
+                }}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+                    e.preventDefault();
+                    const ta = e.currentTarget;
+                    const start = ta.selectionStart;
+                    const end = ta.selectionEnd;
+                    const val = activePage.rawMdx;
+                    const next = `${val.slice(0, start)}  ${val.slice(end)}`;
+                    onUpdatePageMdx(activePage.slug, next);
+                    requestAnimationFrame(() => {
+                      ta.setSelectionRange(start + 2, start + 2);
+                    });
+                    return;
+                  }
+                  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+                    const key = e.key.toLowerCase();
+                    if (key === "b") {
+                      e.preventDefault();
+                      applyTextEdit((raw, s, en) => wrapInlineSyntax(raw, s, en, "**", "**", "加粗文本"));
+                    } else if (key === "i") {
+                      e.preventDefault();
+                      applyTextEdit((raw, s, en) => wrapInlineSyntax(raw, s, en, "*", "*", "斜体文本"));
+                    } else if (key === "e") {
+                      e.preventDefault();
+                      applyTextEdit((raw, s, en) => wrapInlineSyntax(raw, s, en, "`", "`", "code"));
+                    } else if (key === "k") {
+                      e.preventDefault();
+                      applyTextEdit((raw, s, en) => insertLinkSyntax(raw, s, en));
+                    }
+                  }
+                }}
+                spellCheck={false}
+                aria-label="MDX 源码编辑器"
+                placeholder="在此编写标准 Markdown 与 MDX 组件（支持 ⌘V 粘贴截图与右键快捷菜单）…"
+                className="studio-scroll-region min-h-0 w-full flex-1 resize-none bg-background px-6 py-5 font-mono text-[13.5px] leading-relaxed text-foreground outline-none placeholder:text-muted-foreground/60"
+              />
+            </ContextMenuTrigger>
+
+            <ContextMenuContent className="w-48 [&_[data-slot=context-menu-item]]:text-xs [&_[data-slot=context-menu-sub-trigger]]:text-xs">
+              <ContextMenuItem disabled={!contextHasSelection} onClick={handleContextCut}>
+                <Scissors className="size-3.5" aria-hidden="true" />
+                <span>剪切</span>
+                <ContextMenuShortcut>⌘X</ContextMenuShortcut>
+              </ContextMenuItem>
+              <ContextMenuItem disabled={!contextHasSelection} onClick={handleContextCopy}>
+                <Copy className="size-3.5" aria-hidden="true" />
+                <span>复制</span>
+                <ContextMenuShortcut>⌘C</ContextMenuShortcut>
+              </ContextMenuItem>
+              <ContextMenuItem onClick={() => { void handleContextPaste(); }}>
+                <Clipboard className="size-3.5" aria-hidden="true" />
+                <span>粘贴</span>
+                <ContextMenuShortcut>⌘V</ContextMenuShortcut>
+              </ContextMenuItem>
+              <ContextMenuItem onClick={handleContextSelectAll}>
+                <span>全选</span>
+                <ContextMenuShortcut>⌘A</ContextMenuShortcut>
+              </ContextMenuItem>
+
+              <ContextMenuSeparator />
+
+              {contextHasSelection ? (
+                <>
+                  <ContextMenuSub>
+                    <ContextMenuSubTrigger>
+                      <Bold className="size-3.5" aria-hidden="true" />
+                      <span>格式化选中</span>
+                    </ContextMenuSubTrigger>
+                    <ContextMenuSubContent className="w-40 [&_[data-slot=context-menu-item]]:text-xs">
+                      <ContextMenuItem onClick={() => applyTextEdit((raw, s, e) => wrapInlineSyntax(raw, s, e, "**", "**", "加粗文本"), contextSelectionRef.current)}>
+                        <Bold className="size-3.5" aria-hidden="true" />
+                        <span>加粗</span>
+                        <ContextMenuShortcut>⌘B</ContextMenuShortcut>
+                      </ContextMenuItem>
+                      <ContextMenuItem onClick={() => applyTextEdit((raw, s, e) => wrapInlineSyntax(raw, s, e, "*", "*", "斜体文本"), contextSelectionRef.current)}>
+                        <Italic className="size-3.5" aria-hidden="true" />
+                        <span>斜体</span>
+                        <ContextMenuShortcut>⌘I</ContextMenuShortcut>
+                      </ContextMenuItem>
+                      <ContextMenuItem onClick={() => applyTextEdit((raw, s, e) => wrapInlineSyntax(raw, s, e, "`", "`", "code"), contextSelectionRef.current)}>
+                        <Code className="size-3.5" aria-hidden="true" />
+                        <span>行内代码</span>
+                        <ContextMenuShortcut>⌘E</ContextMenuShortcut>
+                      </ContextMenuItem>
+                      <ContextMenuItem onClick={() => applyTextEdit((raw, s, e) => insertLinkSyntax(raw, s, e), contextSelectionRef.current)}>
+                        <Link2 className="size-3.5" aria-hidden="true" />
+                        <span>转为链接</span>
+                        <ContextMenuShortcut>⌘K</ContextMenuShortcut>
+                      </ContextMenuItem>
+                      <ContextMenuItem onClick={() => applyTextEdit((raw, s, e) => wrapInlineSyntax(raw, s, e, "$", "$", "E = mc^2"), contextSelectionRef.current)}>
+                        <Sigma className="size-3.5" aria-hidden="true" />
+                        <span>行内公式</span>
+                      </ContextMenuItem>
+                    </ContextMenuSubContent>
+                  </ContextMenuSub>
+
+                  <ContextMenuSub>
+                    <ContextMenuSubTrigger>
+                      <Info className="size-3.5" aria-hidden="true" />
+                      <span>包裹为块</span>
+                    </ContextMenuSubTrigger>
+                    <ContextMenuSubContent className="w-40 [&_[data-slot=context-menu-item]]:text-xs">
+                      <ContextMenuItem onClick={() => applyTextEdit((raw, s, e) => insertOrWrapCallout(raw, s, e, "tip"), contextSelectionRef.current)}>
+                        <Info className="size-3.5" aria-hidden="true" />
+                        <span>提示块 (Tip)</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem onClick={() => applyTextEdit((raw, s, e) => insertOrWrapCallout(raw, s, e, "warning"), contextSelectionRef.current)}>
+                        <AlertTriangle className="size-3.5" aria-hidden="true" />
+                        <span>注意块 (Warning)</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem onClick={() => applyTextEdit((raw, s, e) => toggleLinePrefix(raw, s, e, "quote"), contextSelectionRef.current)}>
+                        <Quote className="size-3.5" aria-hidden="true" />
+                        <span>引用块 (&gt;)</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem onClick={() => applyTextEdit((raw, s, e) => insertOrWrapCodeBlock(raw, s, e), contextSelectionRef.current)}>
+                        <FileCode2 className="size-3.5" aria-hidden="true" />
+                        <span>代码块</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem onClick={() => applyTextEdit((raw, s, e) => insertOrWrapMathBlock(raw, s, e), contextSelectionRef.current)}>
+                        <Sigma className="size-3.5" aria-hidden="true" />
+                        <span>块级公式</span>
+                      </ContextMenuItem>
+                    </ContextMenuSubContent>
+                  </ContextMenuSub>
+                </>
+              ) : (
+                <>
+                  <ContextMenuSub>
+                    <ContextMenuSubTrigger>
+                      <Plus className="size-3.5" aria-hidden="true" />
+                      <span>插入 Markdown</span>
+                    </ContextMenuSubTrigger>
+                    <ContextMenuSubContent className="w-40 [&_[data-slot=context-menu-item]]:text-xs">
+                      <ContextMenuItem onClick={() => applyTextEdit((raw, s, e) => applyHeadingLevel(raw, s, e, 2), contextSelectionRef.current)}>
+                        <Heading className="size-3.5" aria-hidden="true" />
+                        <span>二级标题 (H2)</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem onClick={() => applyTextEdit((raw, s, e) => applyHeadingLevel(raw, s, e, 3), contextSelectionRef.current)}>
+                        <Heading className="size-3.5" aria-hidden="true" />
+                        <span>三级标题 (H3)</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem onClick={() => applyTextEdit((raw, s, e) => insertTableSnippet(raw, s, e), contextSelectionRef.current)}>
+                        <Table2 className="size-3.5" aria-hidden="true" />
+                        <span>表格</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem onClick={() => applyTextEdit((raw, s, e) => toggleLinePrefix(raw, s, e, "task"), contextSelectionRef.current)}>
+                        <CheckSquare className="size-3.5" aria-hidden="true" />
+                        <span>任务清单</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem onClick={() => applyTextEdit((raw, s, e) => insertBlockSnippet(raw, s, e, "---"), contextSelectionRef.current)}>
+                        <Minus className="size-3.5" aria-hidden="true" />
+                        <span>分割线</span>
+                      </ContextMenuItem>
+                    </ContextMenuSubContent>
+                  </ContextMenuSub>
+
+                  <ContextMenuSub>
+                    <ContextMenuSubTrigger>
+                      <Sparkles className="size-3.5" aria-hidden="true" />
+                      <span>插入 MDX 组件</span>
+                    </ContextMenuSubTrigger>
+                    <ContextMenuSubContent className="w-44 [&_[data-slot=context-menu-item]]:text-xs">
+                      <ContextMenuItem onClick={() => applyTextEdit((raw, s, e) => insertOrWrapCallout(raw, s, e, "tip"), contextSelectionRef.current)}>
+                        <Info className="size-3.5" aria-hidden="true" />
+                        <span>提示块 (Tip)</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem onClick={() => applyTextEdit((raw, s, e) => insertOrWrapCallout(raw, s, e, "note"), contextSelectionRef.current)}>
+                        <Info className="size-3.5" aria-hidden="true" />
+                        <span>备注块 (Note)</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem onClick={() => applyTextEdit((raw, s, e) => insertOrWrapCallout(raw, s, e, "warning"), contextSelectionRef.current)}>
+                        <AlertTriangle className="size-3.5" aria-hidden="true" />
+                        <span>注意块 (Warning)</span>
+                      </ContextMenuItem>
+                      <ContextMenuSeparator />
+                      <ContextMenuItem onClick={() => imageInputRef.current?.click()}>
+                        <ImagePlus className="size-3.5" aria-hidden="true" />
+                        <span>上传图片…</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem onClick={() => applyTextEdit((raw, s, e) => insertGallerySnippet(raw, s, e), contextSelectionRef.current)}>
+                        <Images className="size-3.5" aria-hidden="true" />
+                        <span>图集 (&lt;ImageGallery&gt;)</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem onClick={() => applyTextEdit((raw, s, e) => insertFigureSnippet(raw, s, e), contextSelectionRef.current)}>
+                        <ImagePlus className="size-3.5" aria-hidden="true" />
+                        <span>带图注图片 (&lt;Figure&gt;)</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem onClick={() => applyTextEdit((raw, s, e) => insertOrWrapMathBlock(raw, s, e), contextSelectionRef.current)}>
+                        <Sigma className="size-3.5" aria-hidden="true" />
+                        <span>块级公式</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem onClick={() => applyTextEdit((raw, s, e) => insertOrWrapCodeBlock(raw, s, e), contextSelectionRef.current)}>
+                        <FileCode2 className="size-3.5" aria-hidden="true" />
+                        <span>代码块</span>
+                      </ContextMenuItem>
+                    </ContextMenuSubContent>
+                  </ContextMenuSub>
+                </>
+              )}
+            </ContextMenuContent>
+          </ContextMenu>
         )}
 
         {mode !== "source" && (

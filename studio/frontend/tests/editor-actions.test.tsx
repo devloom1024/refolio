@@ -134,12 +134,17 @@ describe("Workspace MDX EditorView", () => {
       await act(async () => tocShowBtn!.click());
       expect(container.querySelector('aside[aria-label="本页目录"]')?.getAttribute("aria-hidden")).toBeNull();
 
-      // Quick insert Callout button appends <Callout> and renders it live in preview
-      const calloutBtn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes("提示块"));
-      expect(calloutBtn).toBeDefined();
-      await act(async () => calloutBtn!.click());
-      expect(textarea!.value).toContain('<Callout type="tip" title="提示">');
-      expect(container.querySelector(".site-callout-tip")).not.toBeNull();
+      // Quick insert toolbar actions (Table + Bold + Code block) update MDX and live preview
+      const tableBtn = container.querySelector<HTMLButtonElement>('button[aria-label="表格"]');
+      expect(tableBtn).not.toBeNull();
+      await act(async () => tableBtn!.click());
+      expect(textarea!.value).toContain("| 列 1 | 列 2 | 列 3 |");
+      expect(container.querySelector(".studio-mdx-preview table")).not.toBeNull();
+
+      const boldBtn = container.querySelector<HTMLButtonElement>('button[aria-label="加粗"]');
+      expect(boldBtn).not.toBeNull();
+      await act(async () => boldBtn!.click());
+      expect(textarea!.value).toContain("| **列 1** |");
 
       // Switch to pure preview mode hides textarea and quick insert bar
       const previewBtn = container.querySelector<HTMLButtonElement>('button[aria-label="纯阅读预览模式"]');

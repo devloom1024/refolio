@@ -79,6 +79,7 @@
   [data-slot="sheet-overlay"],
   [data-slot="sheet-content"],
   [data-slot="dropdown-menu-content"],
+  [data-slot="context-menu-content"],
   [data-slot="popover-content"],
   [data-slot="tooltip-content"],
   .studio-dock-pane,

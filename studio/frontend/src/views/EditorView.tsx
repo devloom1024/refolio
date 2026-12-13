@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { SourceConversation } from "@core/contracts";
+import { updateMdxFrontmatter } from "@core/mdx-document";
 import { Sheet, SheetContent, SheetTitle } from "@refolio/ui/components/sheet";
 import { EditorToolbar, type EditorCanvasMode } from "../components/EditorToolbar";
 import { OutlineSidebar } from "../components/OutlineSidebar";
@@ -183,6 +184,15 @@ export function EditorView({
           onDeleteSection={onDeleteSection}
           onAddPage={onAddPage}
           onRenamePage={onRenamePage}
+          onTogglePageDraft={(pageSlug, nextDraft) => {
+            const pair = findWorkspacePage(project, pageSlug);
+            if (!pair) return;
+            const nextMdx = updateMdxFrontmatter(pair.page.rawMdx, {
+              draft: nextDraft,
+              updatedAt: new Date().toISOString()
+            });
+            onUpdatePageMdx(pair.page.slug, nextMdx);
+          }}
           onDeletePage={onDeletePage}
           onMovePage={onMovePage}
           onOpenQuickInit={() => onOpenQuickInit()}
