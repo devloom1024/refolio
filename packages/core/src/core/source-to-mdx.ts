@@ -123,7 +123,13 @@ function resolveAssetHref(
 ): string {
   const trimmed = (rawSrc || "").trim();
   const normKey = trimmed.replace(/^(?:\.\.\/|\.\/)+/, "");
-  const info = lookup.get(trimmed) || lookup.get(normKey);
+  const baseName = normKey.split("/").pop() || "";
+  const stem = baseName.replace(/\.[^.]+$/, "");
+  const info =
+    lookup.get(trimmed)
+    || lookup.get(normKey)
+    || (baseName ? lookup.get(baseName) : undefined)
+    || (stem ? lookup.get(stem) : undefined);
   const hash = assetHash || info?.assetHash;
   const mime = fallbackMime || info?.mime;
 

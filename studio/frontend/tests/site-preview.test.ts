@@ -58,4 +58,23 @@ describe("草稿站点预览", () => {
     next.files[0]!.content = "<h1>更新后的首页</h1>";
     expect(hasSameSitePreview(previous, next)).toBe(false);
   });
+
+  it("将草稿预览中的 SVG/图片资源内联为 data URL，兼容沙箱不透明源 iframe", async () => {
+    const html = [
+      '<!doctype html><html lang="zh-CN"><body>',
+      '<figure><button data-lightbox-src="../assets/media/demo.svg"><img src="../assets/media/demo.svg" alt="SVG 图形"></button></figure>',
+      '</body></html>'
+    ].join("");
+    const result = buildResult([
+      { path: "course/page.html", mime: "text/html", content: html },
+      { path: "assets/media/demo.svg", mime: "image/svg+xml", content: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"></svg>' }
+    ]);
+
+    const source = await makeSitePreviewDocument(result, "course/page.html", "", "7", new AbortController().signal);
+    const doc = new DOMParser().parseFromString(source, "text/html");
+    const imgSrc = doc.querySelector("img")?.getAttribute("src") || "";
+    const lightboxSrc = doc.querySelector("button")?.getAttribute("data-lightbox-src") || "";
+    expect(imgSrc.startsWith("data:image/svg+xml;base64,")).toBe(true);
+    expect(lightboxSrc).toBe(imgSrc);
+  });
 });

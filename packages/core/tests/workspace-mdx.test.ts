@@ -421,4 +421,33 @@ describe("source-to-mdx", () => {
     expect(parsed.frontmatter.sources).toEqual(["src_chatgpt_01"]);
     expect(parsed.headings).toEqual([{ id: "核心原理", level: 2, text: "核心原理" }]);
   });
+
+  it("maps legacy assets/images/<asset.id>.jpg paths to canonical ../../assets/<hash16>.jpg", () => {
+    const res = pageBlocksToWorkspaceMdx(
+      [
+        {
+          id: "b-img",
+          kind: "markdown",
+          markdown: "配图如下：\n\n![实验电源](assets/images/img-001447ab5744.jpg)"
+        }
+      ],
+      {
+        assets: [
+          {
+            id: "img-001447ab5744",
+            kind: "image",
+            mime: "image/jpeg",
+            assetHash: "6956ad960e07b9ce4413591c5a5493c4a42303946b56204907769e76d13a6b6b",
+            localPath: "assets/6956ad960e07b9ce.jpg",
+            sourceUrl: "https://example.com/psu.jpg",
+            status: "downloaded"
+          }
+        ]
+      }
+    );
+
+    expect(res.markdown).toContain("![实验电源](../../assets/6956ad960e07b9ce.jpg)");
+    expect(res.markdown).not.toContain("assets/images/img-001447ab5744.jpg");
+    expect(res.referencedAssetPaths).toEqual(["assets/6956ad960e07b9ce.jpg"]);
+  });
 });

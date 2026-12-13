@@ -37,12 +37,12 @@ func TestPublishAtomicAndAssetCopy(t *testing.T) {
 		},
 	}
 
-	count, err := Publish(targetDir, req, ws)
+	res, err := Publish(targetDir, req, ws)
 	if err != nil {
 		t.Fatalf("Publish failed: %v", err)
 	}
-	if count != 3 {
-		t.Fatalf("written count = %d, want 3", count)
+	if res.Written != 3 || len(res.Warnings) != 0 {
+		t.Fatalf("written=%d warnings=%v, want 3 and empty", res.Written, res.Warnings)
 	}
 
 	gotImg, err := os.ReadFile(filepath.Join(targetDir, "assets", "media", imgHash+".png"))
@@ -53,6 +53,20 @@ func TestPublishAtomicAndAssetCopy(t *testing.T) {
 	status := Status(targetDir, "/site/")
 	if !status.Published || status.Title != "My Docs" || status.ProjectCount != 1 || status.PageCount != 3 || status.FileCount != 3 {
 		t.Fatalf("unexpected status: %+v", status)
+	}
+
+	// Missing individual assets should warn and still succeed
+	resMissing, err := Publish(targetDir, PublishRequest{
+		Files: []exportzip.FileEntry{{Path: "index.html", Content: "<h1>Ok</h1>"}},
+		AssetRefs: []exportzip.AssetRef{
+			{Path: "assets/media/placeholder.png", AssetHash: "placeholder.png"},
+		},
+	}, ws)
+	if err != nil {
+		t.Fatalf("Publish with missing asset should warn, got err: %v", err)
+	}
+	if resMissing.Written != 1 || len(resMissing.Warnings) != 1 {
+		t.Fatalf("unexpected missing-asset publish result: %+v", resMissing)
 	}
 
 	// Reject path traversal

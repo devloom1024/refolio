@@ -66,6 +66,7 @@ export type SitePublishStatus = {
   pageCount: number;
   fileCount: number;
   previewPath: string;
+  warnings?: string[];
 };
 
 export type WorkspaceChangeEvent = {
@@ -838,9 +839,21 @@ export async function publishSiteToBackend(req: BackendPublishRequest): Promise<
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(req)
   });
-  if (!res.ok) throw new Error(`发布静态站点失败 (${res.status})`);
-  const data = (await res.json()) as { status: SitePublishStatus };
-  return data.status;
+  if (!res.ok) {
+    let detail = "";
+    try {
+      const errJson = (await res.json()) as { error?: { message?: string } };
+      detail = errJson?.error?.message || "";
+    } catch {
+      // Ignore non-JSON error body
+    }
+    throw new Error(detail ? `构建静态站点失败：${detail}` : `构建静态站点失败 (${res.status})`);
+  }
+  const data = (await res.json()) as { status: SitePublishStatus; warnings?: string[] };
+  return {
+    ...data.status,
+    ...(data.warnings?.length ? { warnings: data.warnings } : {})
+  };
 }
 
 export async function packZipOnBackend(req: BackendZipRequest): Promise<Blob> {

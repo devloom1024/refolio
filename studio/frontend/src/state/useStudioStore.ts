@@ -865,11 +865,15 @@ export function useStudioStore(
     setSiteConfig(saved);
     const { status } = await publishStaticSiteAsync(saved, selectedProjects, sourcesRef.current);
     setSitePublishStatus(status);
+    const isRemote = getStudioBackendMode() === "remote";
     flashBanner(
-      `静态站点已发布（${status.projectCount} 个项目 · ${status.pageCount} 页）`,
-      "打开站点",
+      isRemote
+        ? `公开静态站点已发布（${status.projectCount} 个项目 · ${status.pageCount} 页）`
+        : `本地预览站点已构建（${status.projectCount} 个项目 · ${status.pageCount} 页）`,
+      isRemote ? "打开站点" : "打开本地预览",
       () => { void openExternalUrl(resolveSitePreviewUrl(status)); }
     );
+    return status;
   }, [flashBanner, persistUpdatedProjects]);
 
   const handleDownloadSiteZip = useCallback(async (

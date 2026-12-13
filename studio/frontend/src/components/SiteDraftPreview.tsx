@@ -68,13 +68,8 @@ export function SiteDraftPreview({ config, projects, sources }: {
     }
     const abort = new AbortController();
     const id = String(++sequence.current);
-    const urls: string[] = [];
     setPreviewError("");
-    void makeSitePreviewDocument(compiled, path, hash, id, abort.signal, (blob) => {
-      const url = URL.createObjectURL(blob);
-      urls.push(url);
-      return url;
-    }).then((html) => {
+    void makeSitePreviewDocument(compiled, path, hash, id, abort.signal).then((html) => {
       if (!abort.signal.aborted) setPreview({ html, id });
     }).catch((error: unknown) => {
       if (!abort.signal.aborted) {
@@ -84,7 +79,6 @@ export function SiteDraftPreview({ config, projects, sources }: {
     });
     return () => {
       abort.abort();
-      for (const url of urls) URL.revokeObjectURL(url);
     };
   }, [compiled, path, hash, retry]);
 

@@ -73,13 +73,22 @@ function escapeClosingTag(text: string, tag: "script" | "style"): string {
   return text.replace(tag === "script" ? /<\/script/gi : /<\/style/gi, (match) => match.replace("<", tag === "script" ? "\\x3C" : "\\3C "));
 }
 
+export function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+    reader.onerror = () => reject(reader.error || new Error("读取预览资源失败"));
+    reader.readAsDataURL(blob);
+  });
+}
+
 export async function makeSitePreviewDocument(
   result: SiteBuildResult,
   path: string,
   hash: string,
   previewId: string,
   signal: AbortSignal,
-  createObjectUrl: (blob: Blob) => string
+  createAssetUrl: (blob: Blob) => Promise<string> | string = blobToDataUrl
 ): Promise<string> {
   const files = new Map(result.files.map((file) => [file.path, file]));
   const diskAssets = new Map(result.diskAssetRefs.map((asset) => [asset.path, asset]));
@@ -108,7 +117,7 @@ export async function makeSitePreviewDocument(
         : Promise.resolve(file && !target.endsWith(".html") ? new Blob([
           typeof file.content === "string" ? file.content : Uint8Array.from(file.content)
         ], { type: file.mime }) : undefined);
-      assetUrls.set(target, blob.then((data) => data && !signal.aborted ? createObjectUrl(data) : undefined));
+      assetUrls.set(target, blob.then(async (data) => (data && !signal.aborted ? await createAssetUrl(data) : undefined)));
     }
     return assetUrls.get(target);
   }
@@ -168,10 +177,22 @@ export async function makeSitePreviewDocument(
       }
     }),
     ...Array.from(doc.querySelectorAll<HTMLScriptElement>("script.site-dil-payload"), async (script) => {
-      const value = JSON.parse(script.textContent || "{}") as { interactive?: { appData?: unknown } };
-      if (!value.interactive?.appData) return;
-      value.interactive.appData = await rewritePayload(value.interactive.appData);
-      script.textContent = JSON.stringify(value).replace(/</g, "\\u003c");
+      const value = JSON.parse(script.textContent || "{}") as {
+        interactive?: { appData?: unknown; constants?: unknown };
+      };
+      if (!value.interactive) return;
+      let changed = false;
+      if (value.interactive.appData !== undefined) {
+        value.interactive.appData = await rewritePayload(value.interactive.appData);
+        changed = true;
+      }
+      if (value.interactive.constants !== undefined) {
+        value.interactive.constants = await rewritePayload(value.interactive.constants);
+        changed = true;
+      }
+      if (changed) {
+        script.textContent = JSON.stringify(value).replace(/</g, "\\u003c");
+      }
     })
   ]);
   return `<!doctype html>\n${doc.documentElement.outerHTML}`;

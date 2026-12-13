@@ -34,7 +34,7 @@ type SiteViewProps = {
   publishStatus: SitePublishStatus | null;
   backendMode: StudioBackendMode;
   onSaveConfig: (config: SiteConfig, updatedProjects: StudioMdxProject[]) => Promise<void>;
-  onPublish: (config: SiteConfig, updatedProjects: StudioMdxProject[], selectedProjects: StudioMdxProject[]) => Promise<void>;
+  onPublish: (config: SiteConfig, updatedProjects: StudioMdxProject[], selectedProjects: StudioMdxProject[]) => Promise<SitePublishStatus | void>;
   onDownloadZip: (config: SiteConfig, updatedProjects: StudioMdxProject[], selectedProjects: StudioMdxProject[]) => Promise<void>;
   onOpenProject: (projectId: string) => void;
 };
@@ -97,6 +97,7 @@ function SiteEditor({
   const [panel, setPanel] = useState<SitePanel>("catalog");
   const [busy, setBusy] = useState<SiteAction | null>(null);
   const [feedback, setFeedback] = useState("");
+  const [publishWarnings, setPublishWarnings] = useState<string[]>(() => publishStatus?.warnings || []);
   const [savedNotice, setSavedNotice] = useState(false);
   const { ref, width } = usePaneContainerWidth();
   const compact = width > 0 && width < 1000;
@@ -125,6 +126,7 @@ function SiteEditor({
   const dirty = JSON.stringify(config) !== JSON.stringify(initialConfig)
     || catalog.some(({ defaults, draft }) => JSON.stringify(defaults) !== JSON.stringify(draft));
   const canPublish = backendMode !== "memory";
+  const isRemote = backendMode === "remote";
 
   function updateDraft(id: string, update: Partial<ProjectDraft>) {
     setEdits((previous) => ({ ...previous, [id]: { ...previous[id], ...update } }));
@@ -145,7 +147,10 @@ function SiteEditor({
       if (theme) parseSiteThemePack(theme);
       const next = { ...config, projectSelectionConfigured: true };
       if (action === "save") await onSaveConfig(next, updated);
-      if (action === "publish") await onPublish(next, updated, selected);
+      if (action === "publish") {
+        const resStatus = await onPublish(next, updated, selected);
+        setPublishWarnings(resStatus?.warnings || []);
+      }
       if (action === "zip") await onDownloadZip(next, updated, selected);
       // Keep the current selection when the user saves an explicitly empty directory.
       setEdits(Object.fromEntries(catalog.map(({ project, draft }) => [project.id, { included: draft.included }])));
@@ -165,15 +170,21 @@ function SiteEditor({
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <h1 className="text-xl font-semibold tracking-tight">站点与发布</h1>
           <span className="text-xs text-muted-foreground" role="status">
-            {dirty ? "未保存的更改" : savedNotice ? "配置已保存" : publishStatus?.published ? "已发布" : "未发布"}
+            {dirty
+              ? "未保存的更改"
+              : savedNotice
+                ? "配置已保存"
+                : publishStatus?.published
+                  ? (isRemote ? "已发布" : `本地预览已构建（${publishStatus.projectCount} 个项目 · ${publishStatus.pageCount} 页）`)
+                  : (isRemote ? "未发布" : "尚未本地构建")}
           </span>
         </div>
         <div role="group" aria-label="站点操作" className="flex flex-wrap items-center gap-1.5">
           {publishStatus?.published && (
             <a href={resolveSitePreviewUrl(publishStatus)} target="_blank" rel="noopener noreferrer"
-              className={buttonVariants({ variant: "ghost", size: "sm" })}
+              className={buttonVariants({ variant: "outline", size: "sm" })}
               onClick={backendMode === "desktop" ? (event) => { event.preventDefault(); void openExternalUrl(resolveSitePreviewUrl(publishStatus)); } : undefined}>
-              查看已发布站点<ExternalLink data-icon="inline-end" aria-hidden="true" />
+              {isRemote ? "查看已发布站点" : "打开本地站点"}<ExternalLink data-icon="inline-end" aria-hidden="true" />
             </a>
           )}
           <Button variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => { void run("save"); }}>
@@ -184,12 +195,20 @@ function SiteEditor({
           </Button>
           {canPublish && (
             <Button size="sm" disabled={Boolean(busy) || !selection.length} onClick={() => { void run("publish"); }}>
-              {busy === "publish" ? "发布中…" : backendMode === "remote" ? "发布公开站点" : "发布站点"}
+              {busy === "publish"
+                ? (isRemote ? "发布中…" : "构建中…")
+                : (isRemote ? "发布公开站点" : "构建本地预览")}
             </Button>
           )}
         </div>
       </header>
       {feedback && <p className="border-b border-destructive/30 px-5 py-2 text-sm text-destructive" role="alert">{feedback}</p>}
+      {publishWarnings.length > 0 && (
+        <div className="border-b border-amber-500/30 bg-amber-500/8 px-5 py-2 text-xs text-amber-800 dark:text-amber-300" role="status">
+          已完成构建，但有 {publishWarnings.length} 项缺失资源被跳过：{publishWarnings.slice(0, 3).join("；")}
+          {publishWarnings.length > 3 ? ` 等共 ${publishWarnings.length} 项` : ""}
+        </div>
+      )}
 
       <div className={cn("studio-site-layout min-h-0 flex-1", compact && "is-compact")}>
         <Tabs value={!compact && panel === "preview" ? "catalog" : panel} onValueChange={(value) => setPanel(value as SitePanel)} className="studio-site-editor min-h-0 min-w-0 overflow-hidden gap-0">

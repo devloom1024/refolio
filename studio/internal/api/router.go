@@ -1278,7 +1278,7 @@ func (h *Handler) handlePublishSite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	publishedDir := h.PublishedDir()
-	written, err := sitepublish.Publish(publishedDir, req, h.Workspace())
+	pubRes, err := sitepublish.Publish(publishedDir, req, h.Workspace())
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "PUBLISH_FAILED", err.Error())
 		return
@@ -1291,7 +1291,8 @@ func (h *Handler) handlePublishSite(w http.ResponseWriter, r *http.Request) {
 	h.notifyChanged("site-published")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
-		"written":     written,
+		"written":     pubRes.Written,
+		"warnings":    pubRes.Warnings,
 		"status":      status,
 		"previewPath": previewPath,
 	})
