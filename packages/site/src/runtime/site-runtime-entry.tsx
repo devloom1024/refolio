@@ -229,28 +229,473 @@ function initLightbox(): void {
   });
 }
 
-function initReaderDrawers(): void {
-  for (const button of document.querySelectorAll<HTMLButtonElement>("[data-site-drawer-open]")) {
-    const dialog = document.getElementById(button.getAttribute("aria-controls") || "");
-    if (!(dialog instanceof HTMLDialogElement)) continue;
-    installLightDismissFallback(dialog);
+function prefersReducedMotion(): boolean {
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+}
 
-    button.addEventListener("click", () => dialog.showModal());
-    dialog.querySelector("[data-dialog-close]")?.addEventListener("click", () => dialog.close());
-    dialog.addEventListener("click", (event) => {
-      const link = (event.target as HTMLElement | null)?.closest<HTMLAnchorElement>("a");
-      if (!link) return;
+function centerChildInContainer(container: HTMLElement | null, child: HTMLElement | null): void {
+  if (!container || !child) return;
+  const containerRect = container.getBoundingClientRect();
+  const childRect = child.getBoundingClientRect();
+  if (containerRect.height <= 0 || childRect.height <= 0) return;
+  const targetTop = container.scrollTop + (childRect.top - containerRect.top) - (containerRect.height - childRect.height) / 2;
+  container.scrollTop = Math.max(0, targetTop);
+}
+
+function closeDialogPreservingScroll(dialog: HTMLDialogElement, trigger: HTMLButtonElement): void {
+  const savedScrollY = window.scrollY;
+  if (dialog.open) dialog.close();
+  trigger.focus({ preventScroll: true });
+  if (Math.abs(window.scrollY - savedScrollY) > 1) {
+    window.scrollTo({ top: savedScrollY, behavior: "instant" });
+  }
+}
+
+function setupLeftDrawer(dialog: HTMLDialogElement, trigger: HTMLButtonElement): void {
+  const scroller = dialog.querySelector<HTMLElement>("[data-drawer-scroller]");
+  const panel = dialog.querySelector<HTMLElement>("[data-drawer-panel]");
+  const body = dialog.querySelector<HTMLElement>(".site-drawer-body");
+  const closeBtn = dialog.querySelector<HTMLButtonElement>("[data-dialog-close]");
+
+  if (!scroller || !panel) {
+    installLightDismissFallback(dialog);
+    trigger.addEventListener("click", () => dialog.showModal());
+    closeBtn?.addEventListener("click", () => dialog.close());
+    return;
+  }
+
+  const supportsScrollDrivenBackdrop = Boolean(
+    window.CSS?.supports?.("animation-timeline: scroll()")
+    && window.CSS?.supports?.("timeline-scope: --drawer-fade")
+  );
+  const supportsInitialTarget = Boolean(window.CSS?.supports?.("scroll-initial-target", "nearest"));
+
+  let state: "closed" | "opening" | "open" | "closing" = "closed";
+  let timer = 0;
+
+  const clearTimer = () => {
+    if (timer) {
+      window.clearTimeout(timer);
+      timer = 0;
+    }
+  };
+
+  const syncBackdrop = () => {
+    if (supportsScrollDrivenBackdrop) return;
+    const width = panel.offsetWidth || 1;
+    const ratio = Math.max(0, Math.min(1, 1 - scroller.scrollLeft / width));
+    dialog.style.setProperty("--drawer-backdrop", ratio.toFixed(3));
+  };
+
+  if (!supportsScrollDrivenBackdrop) {
+    scroller.addEventListener("scroll", syncBackdrop, { passive: true });
+  }
+
+  const finishClose = (preserveScroll = true) => {
+    clearTimer();
+    state = "closed";
+    trigger.setAttribute("aria-expanded", "false");
+    if (!supportsScrollDrivenBackdrop) dialog.style.setProperty("--drawer-backdrop", "0");
+    if (preserveScroll) {
+      closeDialogPreservingScroll(dialog, trigger);
+    } else if (dialog.open) {
       dialog.close();
-      const href = link.getAttribute("href");
-      if (!href?.startsWith("#")) return;
+    }
+  };
+
+  const openDrawer = () => {
+    if (dialog.open && state !== "closing") return;
+    clearTimer();
+    state = "opening";
+    trigger.setAttribute("aria-expanded", "true");
+    if (!dialog.open) dialog.showModal();
+
+    const activeItem = body?.querySelector<HTMLElement>('[aria-current="page"]') ?? null;
+    centerChildInContainer(body, activeItem);
+
+    const width = panel.offsetWidth;
+    if (prefersReducedMotion() || width <= 0) {
+      scroller.scrollLeft = 0;
+      if (!supportsScrollDrivenBackdrop) dialog.style.setProperty("--drawer-backdrop", "1");
+      state = "open";
+      return;
+    }
+
+    const animateIn = () => {
+      if (state !== "opening" || !dialog.open) return;
+      scroller.scrollTo({ left: 0, behavior: "smooth" });
+      timer = window.setTimeout(() => {
+        if (state === "opening" && dialog.open && scroller.scrollLeft <= width * 0.5) {
+          state = "open";
+        }
+      }, 450);
+    };
+
+    if (!supportsInitialTarget) {
+      scroller.scrollTo({ left: width, behavior: "instant" });
+      if (!supportsScrollDrivenBackdrop) dialog.style.setProperty("--drawer-backdrop", "0");
+      requestAnimationFrame(() => requestAnimationFrame(animateIn));
+    } else {
+      animateIn();
+    }
+  };
+
+  const closeDrawer = (immediate = false, preserveScroll = true) => {
+    if (!dialog.open) {
+      finishClose(preserveScroll);
+      return;
+    }
+    const width = panel.offsetWidth;
+    if (immediate || prefersReducedMotion() || width <= 0) {
+      finishClose(preserveScroll);
+      return;
+    }
+    clearTimer();
+    state = "closing";
+    scroller.scrollTo({ left: width, behavior: "smooth" });
+    timer = window.setTimeout(() => {
+      if (state === "closing") finishClose(preserveScroll);
+    }, 450);
+  };
+
+  if ("IntersectionObserver" in window) {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[entries.length - 1];
+        if (!entry || !dialog.open) return;
+        if (entry.intersectionRatio >= 0.98) {
+          clearTimer();
+          state = "open";
+          if (!supportsScrollDrivenBackdrop) dialog.style.setProperty("--drawer-backdrop", "1");
+        } else if (entry.intersectionRatio <= 0.02 && (state === "open" || state === "closing")) {
+          finishClose();
+        }
+      },
+      { root: scroller, threshold: [0.02, 0.98] }
+    );
+    observer.observe(panel);
+  }
+
+  scroller.addEventListener("scrollend", () => {
+    if (!dialog.open) return;
+    const width = panel.offsetWidth;
+    if (width <= 0) return;
+    if ((state === "open" || state === "closing") && scroller.scrollLeft >= width - 2) {
+      finishClose();
+    } else if (state === "opening" && scroller.scrollLeft <= 2) {
+      clearTimer();
+      state = "open";
+      syncBackdrop();
+    }
+  });
+
+  trigger.addEventListener("click", openDrawer);
+  closeBtn?.addEventListener("click", () => closeDrawer());
+  dialog.addEventListener("click", (event) => {
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+    if (!panel.contains(target)) {
+      closeDrawer();
+      return;
+    }
+    const link = target.closest<HTMLAnchorElement>("a");
+    if (!link) return;
+    const href = link.getAttribute("href");
+    if (href?.startsWith("#")) {
       const heading = headingForHash(href);
       if (!heading) return;
       event.preventDefault();
-      if (location.hash !== link.hash) location.hash = link.hash;
+      closeDrawer(true, false);
+      try {
+        if (location.hash !== link.hash) history.replaceState(null, "", link.hash);
+      } catch {
+        if (location.hash !== link.hash) location.hash = link.hash;
+      }
+      heading.focus({ preventScroll: true });
+      scrollToHeading(heading);
+    } else {
+      finishClose(false);
+    }
+  });
+  dialog.addEventListener("cancel", (event) => {
+    if (event.cancelable) {
+      event.preventDefault();
+      closeDrawer();
+    }
+  });
+  dialog.addEventListener("close", () => {
+    clearTimer();
+    state = "closed";
+    trigger.setAttribute("aria-expanded", "false");
+  });
+}
+
+function setupBottomSheet(dialog: HTMLDialogElement, trigger: HTMLButtonElement): void {
+  const panel = dialog.querySelector<HTMLElement>("[data-drawer-panel]");
+  const body = dialog.querySelector<HTMLElement>(".site-sheet-body");
+  const closeBtn = dialog.querySelector<HTMLButtonElement>("[data-dialog-close]");
+
+  const clearDragStyles = () => {
+    dialog.removeAttribute("data-dragging");
+    dialog.style.removeProperty("transform");
+    dialog.style.removeProperty("--sheet-backdrop-opacity");
+  };
+
+  const openSheet = () => {
+    dialog.removeAttribute("data-closing");
+    clearDragStyles();
+    trigger.setAttribute("aria-expanded", "true");
+    if (!dialog.open) dialog.showModal();
+    const activeItem = body?.querySelector<HTMLElement>('[aria-current="location"]') ?? null;
+    centerChildInContainer(body, activeItem);
+  };
+
+  const closeSheet = (afterClose?: () => void) => {
+    if (!dialog.open) {
+      trigger.setAttribute("aria-expanded", "false");
+      afterClose?.();
+      return;
+    }
+    if (dialog.hasAttribute("data-closing")) return;
+    trigger.setAttribute("aria-expanded", "false");
+
+    if (prefersReducedMotion()) {
+      clearDragStyles();
+      if (afterClose) {
+        dialog.close();
+        afterClose();
+      } else {
+        closeDialogPreservingScroll(dialog, trigger);
+      }
+      return;
+    }
+
+    dialog.setAttribute("data-closing", "");
+    // Flush style so CSS exit transitions register before querying getAnimations().
+    void getComputedStyle(dialog).transform;
+    const animations = typeof dialog.getAnimations === "function"
+      ? dialog.getAnimations({ subtree: true })
+      : [];
+
+    const finish = () => {
+      if (!dialog.hasAttribute("data-closing")) return;
+      dialog.removeAttribute("data-closing");
+      clearDragStyles();
+      if (afterClose) {
+        if (dialog.open) dialog.close();
+        afterClose();
+      } else {
+        closeDialogPreservingScroll(dialog, trigger);
+      }
+    };
+
+    if (animations.length === 0) {
+      finish();
+      return;
+    }
+    void Promise.race([
+      Promise.allSettled(animations.map((animation) => animation.finished)),
+      new Promise<void>((resolve) => window.setTimeout(resolve, 340))
+    ]).then(finish);
+  };
+
+  // Swipe-down gesture to dismiss (touch on handle/header or body at scrollTop === 0)
+  let tracking = false;
+  let dragging = false;
+  let startedInChrome = false;
+  let startX = 0;
+  let startY = 0;
+  let lastY = 0;
+  let lastTime = 0;
+  let velocityY = 0;
+
+  const beginDrag = (clientX: number, clientY: number, target: HTMLElement | null) => {
+    if (!dialog.open || dialog.hasAttribute("data-closing") || !target) return false;
+    startedInChrome = Boolean(target.closest("[data-sheet-drag]"));
+    const canDragFromBody = Boolean(body?.contains(target) && body.scrollTop <= 0);
+    if (!startedInChrome && !canDragFromBody) return false;
+    tracking = true;
+    dragging = false;
+    startX = clientX;
+    startY = clientY;
+    lastY = clientY;
+    lastTime = performance.now();
+    velocityY = 0;
+    return true;
+  };
+
+  const updateDrag = (clientX: number, clientY: number, preventDefault?: () => void) => {
+    if (!tracking) return;
+    const dx = clientX - startX;
+    const dy = clientY - startY;
+
+    if (!dragging) {
+      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) {
+        tracking = false;
+        return;
+      }
+      if (dy < -6) {
+        tracking = false;
+        return;
+      }
+      if (dy > 6 && (startedInChrome || (body?.scrollTop ?? 0) <= 0)) {
+        dragging = true;
+        dialog.setAttribute("data-dragging", "");
+      } else {
+        return;
+      }
+    }
+
+    preventDefault?.();
+    const clampedDy = Math.max(0, dy);
+    const now = performance.now();
+    const dt = now - lastTime;
+    if (dt > 0) velocityY = (clientY - lastY) / dt;
+    lastY = clientY;
+    lastTime = now;
+
+    dialog.style.transform = `translateY(${clampedDy}px)`;
+    const h = panel?.offsetHeight || dialog.offsetHeight || 300;
+    const backdropOpacity = Math.max(0, 1 - clampedDy / h);
+    dialog.style.setProperty("--sheet-backdrop-opacity", backdropOpacity.toFixed(3));
+  };
+
+  const endDrag = () => {
+    if (!tracking) return;
+    tracking = false;
+    if (!dragging) return;
+    dragging = false;
+
+    const dy = Math.max(0, lastY - startY);
+    const h = panel?.offsetHeight || dialog.offsetHeight || 300;
+    const shouldClose = dy > Math.min(96, h * 0.28) || velocityY > 0.45;
+
+    dialog.removeAttribute("data-dragging");
+    if (shouldClose) {
+      // Force current dragged offset to commit before transitioning to closed state.
+      void dialog.offsetHeight;
+      dialog.style.removeProperty("transform");
+      dialog.style.removeProperty("--sheet-backdrop-opacity");
+      closeSheet();
+    } else {
+      dialog.style.removeProperty("transform");
+      dialog.style.removeProperty("--sheet-backdrop-opacity");
+    }
+  };
+
+  dialog.addEventListener("touchstart", (event) => {
+    if (event.touches.length !== 1) return;
+    const touch = event.touches[0]!;
+    beginDrag(touch.clientX, touch.clientY, event.target as HTMLElement | null);
+  }, { passive: true });
+
+  dialog.addEventListener("touchmove", (event) => {
+    if (!tracking || event.touches.length !== 1) return;
+    const touch = event.touches[0]!;
+    updateDrag(touch.clientX, touch.clientY, () => {
+      if (event.cancelable) event.preventDefault();
+    });
+  }, { passive: false });
+
+  dialog.addEventListener("touchend", endDrag, { passive: true });
+  dialog.addEventListener("touchcancel", endDrag, { passive: true });
+
+  // Also allow mouse dragging the handle/header in desktop & Studio mobile preview
+  dialog.addEventListener("pointerdown", (event) => {
+    if (event.pointerType !== "mouse" || event.button !== 0) return;
+    const target = event.target as HTMLElement | null;
+    if (!target?.closest("[data-sheet-drag]") || target.closest("button")) return;
+    if (beginDrag(event.clientX, event.clientY, target)) {
+      try {
+        dialog.setPointerCapture?.(event.pointerId);
+      } catch {
+        // Ignore synthetic or non-capturable pointer ids.
+      }
+    }
+  });
+  dialog.addEventListener("pointermove", (event) => {
+    if (event.pointerType !== "mouse" || !tracking) return;
+    updateDrag(event.clientX, event.clientY);
+  });
+  dialog.addEventListener("pointerup", (event) => {
+    if (event.pointerType !== "mouse") return;
+    endDrag();
+  });
+  dialog.addEventListener("pointercancel", (event) => {
+    if (event.pointerType !== "mouse") return;
+    endDrag();
+  });
+
+  trigger.addEventListener("click", openSheet);
+  closeBtn?.addEventListener("click", () => closeSheet());
+
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) {
+      const rect = dialog.getBoundingClientRect();
+      const inside = (
+        rect.top <= event.clientY
+        && event.clientY <= rect.top + rect.height
+        && rect.left <= event.clientX
+        && event.clientX <= rect.left + rect.width
+      );
+      if (!inside) {
+        closeSheet();
+        return;
+      }
+    }
+    const link = (event.target as HTMLElement | null)?.closest<HTMLAnchorElement>("a");
+    if (!link) return;
+    const href = link.getAttribute("href");
+    if (!href?.startsWith("#")) {
+      closeSheet();
+      return;
+    }
+    const heading = headingForHash(href);
+    if (!heading) {
+      closeSheet();
+      return;
+    }
+    event.preventDefault();
+    closeSheet(() => {
+      try {
+        if (location.hash !== link.hash) history.replaceState(null, "", link.hash);
+      } catch {
+        if (location.hash !== link.hash) location.hash = link.hash;
+      }
       // Scroll after focus returns from the native dialog to its trigger.
       heading.focus({ preventScroll: true });
       scrollToHeading(heading);
     });
+  });
+
+  dialog.addEventListener("cancel", (event) => {
+    if (event.cancelable) {
+      event.preventDefault();
+      closeSheet();
+    }
+  });
+
+  dialog.addEventListener("close", () => {
+    dialog.removeAttribute("data-closing");
+    clearDragStyles();
+    trigger.setAttribute("aria-expanded", "false");
+  });
+}
+
+function initReaderDrawers(): void {
+  for (const button of document.querySelectorAll<HTMLButtonElement>("[data-site-drawer-open]")) {
+    const dialog = document.getElementById(button.getAttribute("aria-controls") || "");
+    if (!(dialog instanceof HTMLDialogElement)) continue;
+    const kind = dialog.getAttribute("data-site-drawer");
+    if (kind === "left") {
+      setupLeftDrawer(dialog, button);
+    } else if (kind === "bottom") {
+      setupBottomSheet(dialog, button);
+    } else {
+      installLightDismissFallback(dialog);
+      button.addEventListener("click", () => dialog.showModal());
+      dialog.querySelector("[data-dialog-close]")?.addEventListener("click", () => dialog.close());
+    }
   }
 }
 
@@ -258,6 +703,8 @@ function initTocScrollspy(): void {
   const links = Array.from(document.querySelectorAll<HTMLAnchorElement>(".site-toc-nav a[href^='#']"));
   if (links.length === 0) return;
   const desktopToc = document.querySelector<HTMLElement>(".site-toc");
+  const currentOutlineLabel = document.querySelector<HTMLElement>("[data-site-outline-current]");
+  const fallbackOutlineLabel = currentOutlineLabel?.textContent?.trim() || "";
   const hashes = [...new Set(links.map((link) => link.hash))];
   const header = document.querySelector(".site-header");
   let frame = 0;
@@ -276,11 +723,21 @@ function initTocScrollspy(): void {
       closest = top;
     }
     let desktopActiveLink: HTMLAnchorElement | null = null;
+    let activeLabel = "";
     for (const link of links) {
       const active = Boolean(activeId) && link.getAttribute("href") === `#${activeId}`;
       link.setAttribute("aria-current", active ? "location" : "false");
-      if (active && desktopToc?.contains(link)) {
-        desktopActiveLink = link;
+      if (active) {
+        if (!activeLabel) activeLabel = link.textContent?.trim() || "";
+        if (desktopToc?.contains(link)) {
+          desktopActiveLink = link;
+        }
+      }
+    }
+    if (currentOutlineLabel) {
+      const nextLabel = activeLabel || fallbackOutlineLabel;
+      if (nextLabel && currentOutlineLabel.textContent !== nextLabel) {
+        currentOutlineLabel.textContent = nextLabel;
       }
     }
     if (desktopToc && desktopActiveLink && activeId !== lastActiveId) {
@@ -290,10 +747,9 @@ function initTocScrollspy(): void {
       const margin = 48;
       if (linkRect.top < containerRect.top + margin || linkRect.bottom > containerRect.bottom - margin) {
         const targetTop = desktopToc.scrollTop + (linkRect.top - containerRect.top) - containerRect.height * 0.35;
-        const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
         desktopToc.scrollTo({
           top: Math.max(0, targetTop),
-          behavior: reducedMotion ? "auto" : "smooth"
+          behavior: prefersReducedMotion() ? "auto" : "smooth"
         });
       }
     }

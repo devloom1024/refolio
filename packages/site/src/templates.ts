@@ -10,7 +10,8 @@ const ICON_SEARCH = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none"
 const ICON_SUN = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`;
 const ICON_MOON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`;
 const ICON_MENU = `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="18" y2="18"/></svg>`;
-const ICON_OUTLINE = `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" x2="20" y1="6" y2="6"/><line x1="8" x2="20" y1="12" y2="12"/><line x1="8" x2="20" y1="18" y2="18"/><circle cx="4.5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="4.5" cy="18" r="1" fill="currentColor" stroke="none"/></svg>`;
+const ICON_CLOSE = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`;
+const ICON_CHEVRON_DOWN = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>`;
 
 function formatShortDate(iso?: string): string {
   if (!iso) return "";
@@ -35,9 +36,23 @@ function renderProjectMark(project: CompiledSiteProject, fromPath: string): stri
   return `<span class="site-project-logo site-project-initial" aria-hidden="true">${escapeHtml(initial)}</span>`;
 }
 
-type SiteDrawer = { id: string; label: string; icon: string; content: string };
-const COURSE_DRAWER = { id: "site-nav-drawer", label: "项目目录", icon: ICON_MENU };
-const OUTLINE_DRAWER = { id: "site-outline-drawer", label: "本篇大纲", icon: ICON_OUTLINE };
+type SiteNavDrawer = {
+  id: "site-nav-drawer";
+  kind: "nav";
+  label: string;
+  title: string;
+  titleHref: string;
+  isTitleCurrent?: boolean;
+  content: string;
+};
+type SiteOutlineDrawer = {
+  id: "site-outline-drawer";
+  kind: "outline";
+  label: string;
+  currentLabel: string;
+  content: string;
+};
+type SiteDrawer = SiteNavDrawer | SiteOutlineDrawer;
 
 function renderThemeImage(config: SiteConfig, fromPath: string, role: "logo" | "cover"): string {
   const image = getSelectedSiteTheme(config)?.[role];
@@ -49,6 +64,8 @@ function renderThemeImage(config: SiteConfig, fromPath: string, role: "logo" | "
 function renderSiteHeader(config: SiteConfig, fromPath: string, drawers: SiteDrawer[]): string {
   const homeHref = relativeHref(fromPath, "index.html");
   const brandLetter = (config.title.trim()[0] || "R").toUpperCase();
+  const navDrawer = drawers.find((drawer): drawer is SiteNavDrawer => drawer.kind === "nav");
+  const outlineDrawer = drawers.find((drawer): drawer is SiteOutlineDrawer => drawer.kind === "outline");
   const navLinks = (config.navLinks || [])
     .filter((link) => link.label.trim() && link.href.trim())
     .map((link) => {
@@ -61,6 +78,9 @@ function renderSiteHeader(config: SiteConfig, fromPath: string, drawers: SiteDra
     `<header class="site-header">`,
     `  <div class="site-header-inner">`,
     `    <div class="site-brand-wrap">`,
+    navDrawer
+      ? `      <button type="button" class="site-icon-btn site-nav-trigger" data-site-drawer-open aria-haspopup="dialog" aria-expanded="false" aria-controls="${navDrawer.id}" aria-label="${escapeHtml(navDrawer.label)}">${ICON_MENU}</button>`
+      : "",
     `      <a class="site-brand" href="${homeHref}">`,
     renderThemeImage(config, fromPath, "logo") || `        <span class="site-brand-mark" aria-hidden="true">${escapeHtml(brandLetter)}</span>`,
     `        <span>${escapeHtml(config.title)}</span>`,
@@ -79,9 +99,20 @@ function renderSiteHeader(config: SiteConfig, fromPath: string, drawers: SiteDra
     `      </button>`,
     `    </div>`,
     `  </div>`,
-    drawers.length ? `<nav class="site-reader-actions" aria-label="阅读导航">${drawers.map(({ id, label, icon }) =>
-      `<button type="button" data-site-drawer-open aria-haspopup="dialog" aria-controls="${id}">${icon}<span>${label}</span></button>`
-    ).join("")}</nav>` : "",
+    outlineDrawer ? [
+      `  <nav class="site-reader-actions" aria-label="阅读导航">`,
+      `    <button type="button" class="site-outline-trigger" data-site-drawer-open aria-haspopup="dialog" aria-expanded="false" aria-controls="${outlineDrawer.id}">`,
+      `      <span class="site-outline-current-wrap">`,
+      `        <span class="site-outline-dot" aria-hidden="true"></span>`,
+      `        <span class="site-outline-current" data-site-outline-current>${escapeHtml(outlineDrawer.currentLabel)}</span>`,
+      `      </span>`,
+      `      <span class="site-outline-action">`,
+      `        <span>${escapeHtml(outlineDrawer.label)}</span>`,
+      `        ${ICON_CHEVRON_DOWN}`,
+      `      </span>`,
+      `    </button>`,
+      `  </nav>`
+    ].join("\n") : "",
     `</header>`
   ].filter(Boolean).join("\n");
 }
@@ -106,17 +137,39 @@ function renderSharedDialogs(drawers: SiteDrawer[]): string {
     `    <img class="site-lightbox-img" data-lightbox-img src="" alt="">`,
     `  </div>`,
     `</dialog>`,
-    ...drawers.map(({ id, label, content }) => [
-      `<dialog id="${id}" class="site-dialog site-drawer-dialog" closedby="any" aria-labelledby="${id}-title">`,
-      `  <div class="site-drawer-inner">`,
-      `    <div class="site-drawer-head">`,
-      `      <span id="${id}-title">${label}</span>`,
-      `      <button type="button" class="site-copy-btn" data-dialog-close autofocus>关闭</button>`,
-      `    </div>`,
-      content,
-      `  </div>`,
-      `</dialog>`
-    ].join("\n"))
+    ...drawers.map((drawer) => {
+      if (drawer.kind === "nav") {
+        return [
+          `<dialog id="${drawer.id}" class="site-dialog site-drawer-dialog" data-site-drawer="left" aria-labelledby="${drawer.id}-title">`,
+          `  <div class="site-drawer-scroller" data-drawer-scroller>`,
+          `    <div class="site-drawer-panel" data-drawer-panel>`,
+          `      <div class="site-drawer-head">`,
+          `        <a id="${drawer.id}-title" class="site-drawer-project-title" href="${escapeHtml(drawer.titleHref)}"${drawer.isTitleCurrent ? ' aria-current="page"' : ""}>${escapeHtml(drawer.title)}</a>`,
+          `        <button type="button" class="site-drawer-close" data-dialog-close aria-label="关闭目录" autofocus>${ICON_CLOSE}</button>`,
+          `      </div>`,
+          `      <div class="site-drawer-body">`,
+          drawer.content,
+          `      </div>`,
+          `    </div>`,
+          `  </div>`,
+          `</dialog>`
+        ].join("\n");
+      }
+      return [
+        `<dialog id="${drawer.id}" class="site-dialog site-sheet-dialog" data-site-drawer="bottom" aria-labelledby="${drawer.id}-title">`,
+        `  <div class="site-sheet-panel" data-drawer-panel>`,
+        `    <div class="site-sheet-handle" data-sheet-drag aria-hidden="true"><span></span></div>`,
+        `    <div class="site-drawer-head site-sheet-head" data-sheet-drag>`,
+        `      <span id="${drawer.id}-title">${escapeHtml(drawer.label)}</span>`,
+        `      <button type="button" class="site-drawer-close" data-dialog-close aria-label="关闭大纲" autofocus>${ICON_CLOSE}</button>`,
+        `    </div>`,
+        `    <div class="site-sheet-body">`,
+        drawer.content,
+        `    </div>`,
+        `  </div>`,
+        `</dialog>`
+      ].join("\n");
+    })
   ].filter(Boolean).join("\n");
 }
 
@@ -141,7 +194,7 @@ function renderHtmlDocument(params: {
     `<html lang="zh-CN" data-site-theme="${escapeHtml(params.config.theme || "minimal")}" data-root-prefix="${escapeHtml(prefix)}">`,
     "<head>",
     '  <meta charset="utf-8">',
-    '  <meta name="viewport" content="width=device-width,initial-scale=1">',
+    '  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">',
     '  <meta name="color-scheme" content="light dark">',
     `  ${FOUC_SCHEME_SCRIPT}`,
     `  <title>${escapeHtml(params.title)}</title>`,
@@ -313,9 +366,9 @@ export function renderProjectIndexHtml(
   });
 }
 
-function renderProjectNav(project: CompiledSiteProject, fromPath: string): string {
+function renderProjectNavGroups(project: CompiledSiteProject, fromPath: string): string {
   const onProjectIndex = fromPath === project.indexPath;
-  const groups = project.sections.map((section, index) => [
+  return project.sections.map((section, index) => [
     `<details class="site-sidebar-group"${section.pages.some((page) => page.path === fromPath) || (onProjectIndex && index === 0) ? " open" : ""}>`,
     `  <summary class="site-sidebar-group-title">${escapeHtml(section.title)}</summary>`,
     `  <ul class="site-sidebar-links">`,
@@ -325,13 +378,20 @@ function renderProjectNav(project: CompiledSiteProject, fromPath: string): strin
     `  </ul>`,
     `</details>`
   ].join("\n")).join("\n");
+}
+
+function renderProjectNav(project: CompiledSiteProject, fromPath: string, includeTitle = true): string {
+  const onProjectIndex = fromPath === project.indexPath;
+  const groups = renderProjectNavGroups(project, fromPath);
 
   return [
     `<nav class="site-project-nav" aria-label="当前项目">`,
-    `  <a class="site-sidebar-project" href="${relativeHref(fromPath, project.indexPath)}"${onProjectIndex ? ' aria-current="page"' : ""}>${escapeHtml(project.title)}</a>`,
+    includeTitle
+      ? `  <a class="site-sidebar-project" href="${relativeHref(fromPath, project.indexPath)}"${onProjectIndex ? ' aria-current="page"' : ""}>${escapeHtml(project.title)}</a>`
+      : "",
     groups,
     `</nav>`
-  ].join("\n");
+  ].filter(Boolean).join("\n");
 }
 
 function renderProjectSidebar(projectNav: string): string {
@@ -348,7 +408,8 @@ export function renderPageHtml(params: {
 }): string {
   const { config, project, page, prevPage, nextPage } = params;
   const fromPath = page.path;
-  const sidebarInner = renderProjectNav(project, fromPath);
+  const sidebarInner = renderProjectNav(project, fromPath, true);
+  const drawerNavInner = renderProjectNav(project, fromPath, false);
 
   const tocNav = [
     `<nav class="site-toc-nav" aria-label="本篇大纲">`,
@@ -360,8 +421,24 @@ export function renderPageHtml(params: {
   const tocHtml = page.headings.length
     ? `<aside class="site-toc" aria-label="本篇大纲"><div class="site-toc-title">本篇大纲</div>${tocNav}</aside>`
     : "";
-  const drawers = [{ ...COURSE_DRAWER, content: sidebarInner }];
-  if (tocHtml) drawers.push({ ...OUTLINE_DRAWER, content: tocNav });
+  const drawers: SiteDrawer[] = [{
+    id: "site-nav-drawer",
+    kind: "nav",
+    label: "项目目录",
+    title: project.title,
+    titleHref: relativeHref(fromPath, project.indexPath),
+    isTitleCurrent: fromPath === project.indexPath,
+    content: drawerNavInner
+  }];
+  if (tocHtml) {
+    drawers.push({
+      id: "site-outline-drawer",
+      kind: "outline",
+      label: "本篇大纲",
+      currentLabel: page.headings[0]?.text || page.title,
+      content: tocNav
+    });
+  }
 
   const attributionHtml = config.showSourceAttribution && page.sourceAttribution?.length
     ? [

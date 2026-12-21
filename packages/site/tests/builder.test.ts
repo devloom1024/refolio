@@ -444,4 +444,49 @@ describe("packages/site 静态教程站编译器", () => {
     expect(findSiteSearchMatches("隐藏内容", index)).toEqual([]);
     expect(findSiteSearchMatches("草稿内容", index)).toEqual([]);
   });
+
+  it("renders mobile header nav trigger, sticky outline context bar, swipeable left drawer, and bottom-sheet outline", () => {
+    const project = makeSampleProject();
+    project.sections[0]!.pages[1]!.blocks = [{ id: "b-plain", kind: "markdown", markdown: "只有一段正文，不含子标题。" }];
+    const result = buildStaticSite({
+      config: DEFAULT_SITE_CONFIG,
+      projects: [project],
+      sources: {}
+    });
+    const fileMap = new Map(result.files.map((f) => [f.path, String(f.content)]));
+    const page1Html = fileMap.get("physics-guide/第一章-电流与电路/电流的形成.html")!;
+    const page2Html = fileMap.get("physics-guide/第一章-电流与电路/欧姆定律实验.html")!;
+    const css = fileMap.get("assets/site.css")!;
+
+    expect(page1Html).toContain('viewport-fit=cover');
+
+    const doc1 = new DOMParser().parseFromString(page1Html, "text/html");
+    const navTrigger = doc1.querySelector('.site-header-inner .site-nav-trigger[aria-controls="site-nav-drawer"]');
+    expect(navTrigger).not.toBeNull();
+    expect(navTrigger?.getAttribute("aria-expanded")).toBe("false");
+
+    const outlineTrigger = doc1.querySelector('.site-reader-actions .site-outline-trigger[aria-controls="site-outline-drawer"]');
+    expect(outlineTrigger).not.toBeNull();
+    expect(outlineTrigger?.querySelector("[data-site-outline-current]")?.textContent).toBe("核心定义");
+
+    const navDrawer = doc1.querySelector('dialog#site-nav-drawer[data-site-drawer="left"]');
+    expect(navDrawer?.querySelector("[data-drawer-scroller] [data-drawer-panel]")).not.toBeNull();
+    expect(navDrawer?.querySelector(".site-drawer-project-title")?.textContent).toBe("初中物理互动教程");
+    expect(navDrawer?.querySelector(".site-sidebar-project")).toBeNull();
+
+    const outlineSheet = doc1.querySelector('dialog#site-outline-drawer[data-site-drawer="bottom"]');
+    expect(outlineSheet?.querySelector(".site-sheet-handle")).not.toBeNull();
+    expect(outlineSheet?.querySelector(".site-sheet-body .site-toc-nav")).not.toBeNull();
+
+    // Page without headings omits the secondary sticky outline bar
+    const doc2 = new DOMParser().parseFromString(page2Html, "text/html");
+    expect(doc2.querySelector('.site-header-inner .site-nav-trigger[aria-controls="site-nav-drawer"]')).not.toBeNull();
+    expect(doc2.querySelector(".site-reader-actions")).toBeNull();
+
+    // CSS includes safe-area insets, scroll-snap drawer, and bottom-sheet transitions
+    expect(css).toContain("--site-safe-top: env(safe-area-inset-top, 0px)");
+    expect(css).toContain("scroll-snap-type: x mandatory");
+    expect(css).toContain("@starting-style");
+    expect(css).toContain("transition-behavior: allow-discrete");
+  });
 });
