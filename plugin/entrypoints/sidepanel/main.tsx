@@ -17,13 +17,13 @@ import {
   Trash2,
   X
 } from "lucide-react";
-import { Button } from "@ui/button";
-import { Checkbox } from "@ui/checkbox";
-import { Input } from "@ui/input";
-import { NativeSelect, NativeSelectOption } from "@ui/native-select";
-import { Progress, ProgressLabel, ProgressValue } from "@ui/progress";
-import { Tabs, TabsList, TabsTrigger } from "@ui/tabs";
-import { Textarea } from "@ui/textarea";
+import { Button } from "@refolio/ui/components/button";
+import { Checkbox } from "@refolio/ui/components/checkbox";
+import { Input } from "@refolio/ui/components/input";
+import { NativeSelect, NativeSelectOption } from "@refolio/ui/components/native-select";
+import { Progress, ProgressLabel, ProgressValue } from "@refolio/ui/components/progress";
+import { Tabs, TabsList, TabsTrigger } from "@refolio/ui/components/tabs";
+import { Textarea } from "@refolio/ui/components/textarea";
 import { yieldToMain } from "@core/yield";
 import {
   serializeSourcesForTransport,

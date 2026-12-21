@@ -7,7 +7,7 @@ import type {
 } from "@core/contracts";
 import { renderLatexToHtml } from "@core/math";
 import { sanitizeMarkup } from "@core/sanitize";
-import { escapeHtml, escapeInlineJson, slugify } from "./slug";
+import { escapeHtml, escapeInlineJson, normalizeHeadingText, uniqueSlug } from "./slug";
 import type { SiteTocHeading } from "./types";
 
 export type AssetResolver = (src: string, assetHash?: string) => string;
@@ -138,7 +138,7 @@ function renderTableHtml(headers: string[], rows: string[][], resolveAsset: Asse
   const tbody = rows
     .map((row) => `<tr>${headers.map((_h, idx) => `<td>${renderInlineMarkdown(row[idx] || "", resolveAsset)}</td>`).join("")}</tr>`)
     .join("\n");
-  return `<div class="site-table-wrap"><table class="site-table"><thead><tr>${thead}</tr></thead><tbody>${tbody}</tbody></table></div>`;
+  return `<div class="site-table-wrap" tabindex="0" role="region" aria-label="数据表格"><table class="site-table"><thead><tr>${thead}</tr></thead><tbody>${tbody}</tbody></table></div>`;
 }
 
 function renderMarkdownToHtml(
@@ -146,7 +146,8 @@ function renderMarkdownToHtml(
   resolveAsset: AssetResolver,
   headings: SiteTocHeading[],
   usedHeadingIds: Set<string>,
-  collectHeadings = true
+  collectHeading: (level: number, text: string) => boolean = (level) => level === 2 || level === 3,
+  skipLeadingTitle?: string
 ): string {
   const lines = markdown.replace(/\r\n/g, "\n").split("\n");
   const out: string[] = [];
@@ -155,6 +156,7 @@ function renderMarkdownToHtml(
   let quoteLines: string[] = [];
   let codeFence: { fence: string; lang: string; lines: string[] } | undefined;
   let mathFence: { delim: "$$" | "\\]"; lines: string[] } | undefined;
+  let pendingLeadingTitle = skipLeadingTitle || "";
 
   const flushParagraph = () => {
     if (!paragraph.length) return;
@@ -178,7 +180,7 @@ function renderMarkdownToHtml(
     const body = quoteLines.join("\n").trim();
     quoteLines = [];
     if (!body) return;
-    out.push(`<blockquote class="site-blockquote">${renderMarkdownToHtml(body, resolveAsset, headings, usedHeadingIds, false)}</blockquote>`);
+    out.push(`<blockquote class="site-blockquote">${renderMarkdownToHtml(body, resolveAsset, headings, usedHeadingIds, () => false)}</blockquote>`);
   };
 
   const flushAll = () => {
@@ -260,19 +262,19 @@ function renderMarkdownToHtml(
       const rawLevel = headingMatch[1]!.length;
       const level = Math.min(6, Math.max(2, rawLevel)); // Page title is H1; shift content H1 -> H2
       const rawText = headingMatch[2]!.replace(/\s+#+\s*$/, "").trim();
-      const baseId = slugify(rawText, "section");
-      let id = baseId;
-      let suffix = 2;
-      while (usedHeadingIds.has(id)) {
-        id = `${baseId}-${suffix++}`;
+      const text = stripMarkdownForText(rawText);
+      if (pendingLeadingTitle && out.length === 0) {
+        const normalized = normalizeHeadingText(text);
+        pendingLeadingTitle = "";
+        if (normalized && normalized === skipLeadingTitle) {
+          continue;
+        }
       }
-      usedHeadingIds.add(id);
-
-      if (collectHeadings && (level === 2 || level === 3)) {
-        headings.push({ id, level, text: rawText });
-      }
+      const id = uniqueSlug(rawText, usedHeadingIds, "section");
+      const inOutline = (level === 2 || level === 3) && text && collectHeading(rawLevel, text);
+      if (inOutline) headings.push({ id, level, text });
       out.push(
-        `<h${level} id="${escapeHtml(id)}" tabindex="-1" class="site-heading">`
+        `<h${level} id="${escapeHtml(id)}" tabindex="-1" class="site-heading"${inOutline ? ' data-site-outline-heading' : ''}>`
         + `${renderInlineMarkdown(rawText, resolveAsset)}`
         + `<a class="site-heading-anchor" href="#${escapeHtml(id)}" data-copy-anchor="#${escapeHtml(id)}" aria-label="复制标题链接">#</a>`
         + `</h${level}>`
@@ -389,12 +391,13 @@ function renderGalleryHtml(images: GalleryImageItem[], layout: string, caption: 
 
 function stripMarkdownForText(raw: string): string {
   return raw
-    .replace(/```[\s\S]*?```/g, " ")
     .replace(/`([^`]+)`/g, "$1")
     .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/^#{1,6}\s+/gm, "")
-    .replace(/[*_~>#|-]/g, " ")
+    .replace(/^\s*(?:[-*+]\s+|>\s?)/gm, "")
+    .replace(/(?:^|\s)[-*_]{3,}(?=\s|$)/g, " ")
+    .replace(/[*_~>|]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -409,43 +412,58 @@ export function estimateReadingStats(plainText: string): { wordCount: number; re
 
 export function renderPageBlocksToHtml(
   blocks: PageBlock[],
-  resolveAsset: AssetResolver
+  resolveAsset: AssetResolver,
+  pageTitle = ""
 ): RenderedPageContent {
   const headings: SiteTocHeading[] = [];
   const usedHeadingIds = new Set<string>();
   const htmlParts: string[] = [];
   const textParts: string[] = [];
   let hasInteractive = false;
+  const normalizedPageTitle = normalizeHeadingText(pageTitle);
+  let canDedupeLeadingTitle = Boolean(normalizedPageTitle);
 
   for (const block of blocks) {
     if (block.included === false) continue;
+    if (htmlParts.length > 0) canDedupeLeadingTitle = false;
 
     switch (block.kind) {
       case "markdown": {
         if (block.title?.trim()) {
-          const baseId = slugify(block.title, "section");
-          let id = baseId;
-          let n = 2;
-          while (usedHeadingIds.has(id)) id = `${baseId}-${n++}`;
-          usedHeadingIds.add(id);
-          headings.push({ id, level: 2, text: block.title.trim() });
-          htmlParts.push(
-            `<h2 id="${escapeHtml(id)}" tabindex="-1" class="site-heading">`
-            + `${escapeHtml(block.title.trim())}`
-            + `<a class="site-heading-anchor" href="#${escapeHtml(id)}" data-copy-anchor="#${escapeHtml(id)}" aria-label="复制标题链接">#</a>`
-            + `</h2>`
-          );
-          textParts.push(block.title.trim());
+          const trimmedTitle = block.title.trim();
+          const isDuplicateLeading = canDedupeLeadingTitle && normalizeHeadingText(trimmedTitle) === normalizedPageTitle;
+          canDedupeLeadingTitle = false;
+          if (!isDuplicateLeading) {
+            const id = uniqueSlug(trimmedTitle, usedHeadingIds, "section");
+            headings.push({ id, level: 2, text: trimmedTitle });
+            htmlParts.push(
+              `<h2 id="${escapeHtml(id)}" tabindex="-1" class="site-heading">`
+              + `${escapeHtml(trimmedTitle)}`
+              + `<a class="site-heading-anchor" href="#${escapeHtml(id)}" data-copy-anchor="#${escapeHtml(id)}" aria-label="复制标题链接">#</a>`
+              + `</h2>`
+            );
+            textParts.push(trimmedTitle);
+          }
         }
-        const rendered = renderMarkdownToHtml(block.markdown, resolveAsset, headings, usedHeadingIds, true);
-        if (rendered) htmlParts.push(`<div class="site-block site-block-md">${rendered}</div>`);
+        const rendered = renderMarkdownToHtml(
+          block.markdown,
+          resolveAsset,
+          headings,
+          usedHeadingIds,
+          (level) => level <= 3,
+          canDedupeLeadingTitle ? normalizedPageTitle : undefined
+        );
+        if (rendered) {
+          htmlParts.push(`<div class="site-block site-block-md">${rendered}</div>`);
+          canDedupeLeadingTitle = false;
+        }
         textParts.push(stripMarkdownForText(block.markdown));
         break;
       }
 
       case "code": {
         htmlParts.push(`<div class="site-block site-block-code">${renderCodeFigure(block.code, block.language, block.filename)}</div>`);
-        textParts.push(block.filename || block.language || "");
+        textParts.push(block.filename || block.language || "", block.code);
         break;
       }
 
@@ -464,7 +482,7 @@ export function renderPageBlocksToHtml(
       case "callout": {
         const variant = block.variant || "note";
         const heading = block.title?.trim() || calloutLabel(variant);
-        const bodyHtml = renderMarkdownToHtml(block.markdown, resolveAsset, headings, usedHeadingIds, false);
+        const bodyHtml = renderMarkdownToHtml(block.markdown, resolveAsset, headings, usedHeadingIds, () => false);
         htmlParts.push([
           `<aside class="site-block site-callout site-callout-${escapeHtml(variant)}">`,
           `  <div class="site-callout-title">${escapeHtml(heading)}</div>`,
@@ -518,17 +536,21 @@ export function renderPageBlocksToHtml(
 
       case "dil-widget": {
         hasInteractive = true;
+        canDedupeLeadingTitle = false;
         const prepared = rewriteInteractiveAssets(block.interactive, resolveAsset);
+        const titles = [pageTitle, block.title || ""].map(normalizeHeadingText);
         const fallbackHtml = prepared.fallbackMarkdown
-          ? renderMarkdownToHtml(prepared.fallbackMarkdown, resolveAsset, headings, usedHeadingIds, false)
-          : `<p class="site-dil-placeholder">正在加载互动组件：${escapeHtml(block.title || "Interactive Widget")}…</p>`;
+          ? renderMarkdownToHtml(prepared.fallbackMarkdown, resolveAsset, headings, usedHeadingIds, (level, text) => {
+              const label = normalizeHeadingText(text);
+              return level >= 2 && !titles.includes(label) && !/^[\d\s.,/+−-]*(?:v|ma|a|ω|kω|mw|w)?$/iu.test(label);
+            })
+          : `<p class="site-dil-placeholder">此互动组件暂无正文预览。</p>`;
         const islandPayload = {
           title: block.title,
           interactive: prepared
         };
         htmlParts.push([
-          `<section class="site-block site-dil-card" aria-label="${escapeHtml(block.title || "互动组件")}">`,
-          block.title ? `  <div class="site-dil-head"><span>${escapeHtml(block.title)}</span><span class="site-dil-badge">互动组件</span></div>` : "",
+          `<section class="site-block site-dil-embed" aria-label="${escapeHtml(block.title || "互动组件")}">`,
           `  <div class="site-dil-island" data-dil-island-id="${escapeHtml(block.id)}">`,
           `    <div class="site-dil-fallback">${fallbackHtml}</div>`,
           `    <script type="application/json" class="site-dil-payload">${escapeInlineJson(islandPayload)}</script>`,

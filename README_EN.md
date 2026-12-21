@@ -72,6 +72,21 @@ docker build -f studio/Dockerfile -t refolio-server .
 docker run -d -p 18475:18475 -v refolio-data:/data -e REFOLIO_AUTH_TOKEN="rfl_your_secret_token" refolio-server
 ```
 
+### 4. Local Development (Hot Reload)
+
+```bash
+# One-command Web Studio dev mode (Go local API server + Vite HMR at http://127.0.0.1:4175)
+npm run dev:web
+
+# One-command Desktop dev mode (Vite HMR + Wails v3 desktop window)
+npm run dev:desktop
+
+# Optional custom port / data directory:
+# npm run dev:web -- --port 18476 --frontend-port 4176 --data /tmp/refolio-dev
+```
+
+> Frontend-only Vite dev server remains available via `npm run dev:studio`.
+
 ---
 
 ## Verification & Testing

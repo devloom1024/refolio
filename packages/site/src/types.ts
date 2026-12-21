@@ -19,7 +19,8 @@ export type SiteSearchEntry = {
   sectionTitle: string;
   href: string;
   excerpt: string;
-  headings: string[];
+  text: string;
+  headings: SiteTocHeading[];
   tags: string[];
 };
 
@@ -61,6 +62,7 @@ export type CompiledSiteProject = {
   id: string;
   title: string;
   description?: string;
+  logoPath?: string;
   slug: string;
   tags: string[];
   updatedAt: string;
@@ -75,9 +77,9 @@ export type SiteManifest = {
   title: string;
   description: string;
   theme: SiteConfig["theme"];
+  themeId?: string;
   basePath: string;
   publishedAt: string;
-  singleProjectMode: boolean;
   projects: Array<{
     id: string;
     title: string;
@@ -103,7 +105,6 @@ export type SiteBuildStats = {
   pageCount: number;
   assetCount: number;
   fileCount: number;
-  singleProjectMode: boolean;
 };
 
 export type SiteBuildResult = {

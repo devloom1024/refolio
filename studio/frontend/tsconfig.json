@@ -8,8 +8,6 @@
     "noEmit": true,
     "baseUrl": ".",
     "paths": {
-      "@/components/ui/*": ["../../packages/ui/src/components/ui/*"],
-      "@ui/*": ["../../packages/ui/src/components/ui/*"],
       "@/*": ["./src/*"],
       "@core/*": ["../../packages/core/src/core/*"],
       "@runtime/*": ["../../packages/core/src/runtime/*"],
@@ -19,5 +17,5 @@
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "allowImportingTsExtensions": true
   },
-  "include": ["src", "vite.config.ts", "tests", "../../packages/core/src/core", "../../packages/core/src/runtime", "../../packages/site/src", "../../packages/ui/src"]
+  "include": ["src", "vite.config.ts", "tests", "../../packages/core/src/core", "../../packages/core/src/runtime", "../../packages/site/src"]
 }

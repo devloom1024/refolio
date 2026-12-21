@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/devloom1024/refolio/studio/internal/blob"
 	"github.com/devloom1024/refolio/studio/internal/exportzip"
 )
 
@@ -53,20 +52,26 @@ func sanitizeRelativePath(raw string) (string, error) {
 	return cleaned, nil
 }
 
-// Publish atomically materializes a compiled static site into targetDir using disk-backed blobs.
-func Publish(targetDir string, req PublishRequest, blobs *blob.Store) (int, error) {
+type PublishResult struct {
+	Written  int      `json:"written"`
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+// Publish atomically materializes a compiled static site into targetDir using disk-backed assets.
+// Missing or invalid individual asset references are skipped and reported in Warnings rather than aborting the build.
+func Publish(targetDir string, req PublishRequest, assets exportzip.AssetOpener) (PublishResult, error) {
 	if len(req.Files) == 0 {
-		return 0, errors.New("empty publish request")
+		return PublishResult{}, errors.New("empty publish request")
 	}
 
 	parentDir := filepath.Dir(targetDir)
 	if err := os.MkdirAll(parentDir, 0o755); err != nil {
-		return 0, fmt.Errorf("create publish parent dir: %w", err)
+		return PublishResult{}, fmt.Errorf("create publish parent dir: %w", err)
 	}
 
 	stagingDir, err := os.MkdirTemp(parentDir, ".published-staging-*")
 	if err != nil {
-		return 0, fmt.Errorf("create staging dir: %w", err)
+		return PublishResult{}, fmt.Errorf("create staging dir: %w", err)
 	}
 	cleanupStaging := true
 	defer func() {
@@ -77,11 +82,12 @@ func Publish(targetDir string, req PublishRequest, blobs *blob.Store) (int, erro
 
 	seen := make(map[string]struct{}, len(req.Files)+len(req.AssetRefs))
 	written := 0
+	var warnings []string
 
 	for _, f := range req.Files {
 		rel, err := sanitizeRelativePath(f.Path)
 		if err != nil {
-			return 0, err
+			return PublishResult{}, err
 		}
 		if _, dup := seen[rel]; dup {
 			continue
@@ -92,7 +98,7 @@ func Publish(targetDir string, req PublishRequest, blobs *blob.Store) (int, erro
 		if strings.EqualFold(f.Encoding, "base64") {
 			data, err = base64.StdEncoding.DecodeString(f.Content)
 			if err != nil {
-				return 0, fmt.Errorf("decode base64 for %s: %w", rel, err)
+				return PublishResult{}, fmt.Errorf("decode base64 for %s: %w", rel, err)
 			}
 		} else {
 			data = []byte(f.Content)
@@ -100,10 +106,10 @@ func Publish(targetDir string, req PublishRequest, blobs *blob.Store) (int, erro
 
 		dstPath := filepath.Join(stagingDir, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
-			return 0, fmt.Errorf("mkdir for %s: %w", rel, err)
+			return PublishResult{}, fmt.Errorf("mkdir for %s: %w", rel, err)
 		}
 		if err := os.WriteFile(dstPath, data, 0o644); err != nil {
-			return 0, fmt.Errorf("write %s: %w", rel, err)
+			return PublishResult{}, fmt.Errorf("write %s: %w", rel, err)
 		}
 		written++
 	}
@@ -111,41 +117,43 @@ func Publish(targetDir string, req PublishRequest, blobs *blob.Store) (int, erro
 	for _, ref := range req.AssetRefs {
 		rel, err := sanitizeRelativePath(ref.Path)
 		if err != nil {
-			return 0, err
+			return PublishResult{}, err
 		}
 		if _, dup := seen[rel]; dup {
 			continue
 		}
 		seen[rel] = struct{}{}
 
-		if blobs == nil {
-			return 0, fmt.Errorf("blob store unavailable for asset %s", ref.AssetHash)
+		if assets == nil {
+			warnings = append(warnings, fmt.Sprintf("缺失资源：%s（资源存储不可用）", ref.AssetHash))
+			continue
 		}
-		src, _, err := blobs.Open(ref.AssetHash)
+		src, _, err := assets.Open(ref.AssetHash)
 		if err != nil {
-			return 0, fmt.Errorf("open asset %s for %s: %w", ref.AssetHash, rel, err)
+			warnings = append(warnings, fmt.Sprintf("跳过缺失资源：%s", ref.AssetHash))
+			continue
 		}
 		dstPath := filepath.Join(stagingDir, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
 			_ = src.Close()
-			return 0, fmt.Errorf("mkdir for asset %s: %w", rel, err)
+			return PublishResult{}, fmt.Errorf("mkdir for asset %s: %w", rel, err)
 		}
 		dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 		if err != nil {
 			_ = src.Close()
-			return 0, fmt.Errorf("create asset file %s: %w", rel, err)
+			return PublishResult{}, fmt.Errorf("create asset file %s: %w", rel, err)
 		}
 		_, copyErr := io.Copy(dst, src)
 		closeSrcErr := src.Close()
 		closeDstErr := dst.Close()
 		if copyErr != nil {
-			return 0, fmt.Errorf("copy asset %s: %w", rel, copyErr)
+			return PublishResult{}, fmt.Errorf("copy asset %s: %w", rel, copyErr)
 		}
 		if closeSrcErr != nil {
-			return 0, closeSrcErr
+			return PublishResult{}, closeSrcErr
 		}
 		if closeDstErr != nil {
-			return 0, closeDstErr
+			return PublishResult{}, closeDstErr
 		}
 		written++
 	}
@@ -155,7 +163,7 @@ func Publish(targetDir string, req PublishRequest, blobs *blob.Store) (int, erro
 	hadPrev := false
 	if _, err := os.Stat(targetDir); err == nil {
 		if err := os.Rename(targetDir, backupDir); err != nil {
-			return 0, fmt.Errorf("backup previous published dir: %w", err)
+			return PublishResult{}, fmt.Errorf("backup previous published dir: %w", err)
 		}
 		hadPrev = true
 	}
@@ -164,14 +172,14 @@ func Publish(targetDir string, req PublishRequest, blobs *blob.Store) (int, erro
 		if hadPrev {
 			_ = os.Rename(backupDir, targetDir)
 		}
-		return 0, fmt.Errorf("activate published dir: %w", err)
+		return PublishResult{}, fmt.Errorf("activate published dir: %w", err)
 	}
 	cleanupStaging = false
 
 	if hadPrev {
 		_ = os.RemoveAll(backupDir)
 	}
-	return written, nil
+	return PublishResult{Written: written, Warnings: warnings}, nil
 }
 
 func HasPublishedSite(targetDir string) bool {

@@ -6,10 +6,13 @@ import { describe, expect, it } from "vitest";
 import { createConversationDocument } from "../src/core/document";
 import { localizeDocumentImages, type AssetProgress } from "../src/core/assets";
 import { createHtmlBundle, createMdxBundle } from "../src/core/bundle";
-import { DilRenderer, DIL_RUNTIME_CSS } from "../src/core/dil-runtime";
+import { DilRenderer } from "../src/core/dil-runtime";
+import { DIL_CONTENT_CSS, DIL_RUNTIME_CSS } from "../src/core/dil-styles";
 import { exportDocumentSelected, packBundleToZipBytes } from "../src/core/export";
+import { decomposeDilToAtomicBlocks, splitDilToIdiomaticMdx, splitDilToMarkdown } from "../src/core/mdx-splitter";
 import { parseConversationPayload } from "../src/core/parser";
 import { ConversationPreview } from "../src/runtime/ConversationPreview";
+import { ContentDocumentView } from "../src/runtime/ContentDocumentView";
 import type { InteractiveData } from "../src/core/contracts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -66,6 +69,41 @@ DIL.render(__dil.jsx(() => {
 };
 
 describe("交互式 DIL 运行时与 HTML / MDX 导出", () => {
+  it("共享正文入口直接渲染内容块，保留 DIL 交互和回退", async () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(<ContentDocumentView blocks={[
+          { type: "markdown", value: "## 电流" },
+          { type: "table", headers: ["物理量"], rows: [["电荷量"]] },
+          { type: "dil", interactive: sampleDil },
+          { type: "dil", interactive: { kind: "dil", fallbackMarkdown: "备用正文" } }
+        ]} />);
+      });
+      expect(container.querySelector("h2")?.textContent).toBe("电流");
+      expect(container.querySelector('th[scope="col"]')?.textContent).toBe("物理量");
+      expect(container.querySelector(".dil-fallback-md")?.textContent).toBe("备用正文");
+
+      const button = Array.from(container.querySelectorAll("button"))
+        .find((element) => element.textContent?.includes("已断开"));
+      expect(button).toBeDefined();
+      await act(async () => button?.click());
+      expect(button?.textContent).toContain("已闭合");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("内嵌 DIL 继承宿主 color-scheme，独立导出保留系统默认值", () => {
+    expect(DIL_CONTENT_CSS).toContain("@supports (color: light-dark(white, black))");
+    expect(DIL_CONTENT_CSS).toContain("--dil-text: light-dark(#0d0d0d, #ededed);");
+    expect(DIL_CONTENT_CSS).toContain("--dil-tok-key: light-dark(#9a6700, #e5b567);");
+    expect(DIL_CONTENT_CSS).not.toContain("color-scheme: light dark;");
+    expect(DIL_RUNTIME_CSS).toContain("color-scheme: light dark;");
+    expect(DIL_RUNTIME_CSS).toContain("@media (prefers-color-scheme: dark)");
+  });
+
   it("DilRenderer 完整支持 slider、button、radio-group、SVG 与扩展组件交互", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
@@ -819,5 +857,131 @@ DIL.render(__dil.jsx(()=>{
       root.unmount();
     });
     container.remove();
+  });
+
+  it("拆解含条件折叠解析与非代码可视化 clientDefinedWidget 的 DIL 时保留交互状态且不向 MDX 泄露裸 JSON", async () => {
+    const conditionalDil: InteractiveData = {
+      kind: "dil",
+      constants: {
+        "0": "第 26 讲：基尔霍夫电压定律",
+        "1": "正文段落内容。",
+        "2": "cdw-chart-1",
+        "3": "解析内容：-E + U1 + U2 = 0"
+      },
+      clientDefinedWidgets: {
+        "cdw-chart-1": {
+          category: "visualization",
+          widgetType: "charts_widget_v2",
+          language: "recharts-json",
+          matchedText: 'genui{"charts_widget_v2":{"content":{"chartType":"line"}}}'
+        }
+      },
+      code: `function __dilSafe(evaluate,failureValue){try{return evaluate()}catch{return failureValue}}
+DIL.render(__dil.jsx(()=>{
+  const __dilConstants = DIL.useConstants();
+  const [ans, setAns] = DIL.useState(false, { key: "ans" });
+  return __dil.jsx(__dil.Fragment, null,
+    __dil.jsx("title", { size: "xl" }, __dilConstants["0"]),
+    __dil.jsx("text", null, __dilConstants["1"]),
+    (__dilConstants["99"]==null?__dil.jsx("__chatgptClientDefinedWidget",{"key":"cdw:0","invocationId":__dilConstants["2"]}):null),
+    __dilSafe(()=>(__dil.jsx("button",{"size":"sm","onClick":()=>setAns(!ans)},__dilSafe(()=>(ans?"收起参考解析":"查看参考解析"),null))),null),
+    (__dilSafe(()=>(ans),false))?__dil.jsx("box",{"border":true,"radius":"md","padding":3},__dil.jsx("text",null,__dilConstants["3"])):null
+  );
+}));`
+    };
+
+    const segments = decomposeDilToAtomicBlocks(conditionalDil);
+    expect(segments).not.toBeNull();
+    expect(segments!.map((s) => s.payload.kind)).toEqual(["markdown", "markdown", "dil-widget", "dil-widget"]);
+
+    const answerSeg = segments![3]!.payload;
+    expect(answerSeg.kind).toBe("dil-widget");
+    if (answerSeg.kind === "dil-widget") {
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+
+      await act(async () => {
+        root.render(<DilRenderer interactive={answerSeg.interactive} />);
+      });
+      expect(container.textContent).toContain("查看参考解析");
+      expect(container.textContent).not.toContain("-E + U1 + U2 = 0");
+
+      const btn = container.querySelector("button") as HTMLButtonElement;
+      expect(btn).not.toBeNull();
+      await act(async () => {
+        btn.click();
+      });
+      expect(container.textContent).toContain("收起参考解析");
+      expect(container.textContent).toContain("-E + U1 + U2 = 0");
+
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+
+    const mdx = splitDilToIdiomaticMdx("m-kvl", conditionalDil);
+    expect(mdx).not.toBeNull();
+    expect(mdx!.markdown).toContain("# 第 26 讲：基尔霍夫电压定律");
+    expect(mdx!.markdown).toContain("正文段落内容。");
+    expect(mdx!.markdown).not.toContain("charts_widget_v2");
+    expect(mdx!.widgetAssets).toHaveLength(2);
+    expect(mdx!.widgetAssets[1]?.title).toBe("查看参考解析");
+
+    const md = splitDilToMarkdown("m-kvl", conditionalDil);
+    expect(md).not.toBeNull();
+    expect(md!.markdown).toContain("```recharts-json");
+  });
+
+  it("将 __chatgptClientDefinedWidget 的 charts_widget_v2 渲染为 SVG 图表而非原始 genui 代码块", async () => {
+    const chartDil: InteractiveData = {
+      kind: "dil",
+      constants: { "0": "chart-inv-1" },
+      code: `DIL.render(__dil.jsx(() => {
+        const c = DIL.useConstants();
+        return __dil.jsx("__chatgptClientDefinedWidget", { invocationId: c["0"] });
+      }));`,
+      clientDefinedWidgets: {
+        "chart-inv-1": {
+          category: "visualization",
+          language: "recharts-json",
+          widgetType: "charts_widget_v2",
+          matchedText: `\uE200genui\uE202${JSON.stringify({
+            charts_widget_v2: {
+              content: {
+                chartType: "line",
+                xKey: "battery",
+                xAxisLabel: "电池电压 (V)",
+                xAxisScale: "linear",
+                series: [{ dataKey: "adc", label: "分压输出电压", valueSuffix: " V" }],
+                data: [
+                  { battery: 3, adc: 1.5 },
+                  { battery: 3.6, adc: 1.8 },
+                  { battery: 4.2, adc: 2.1 }
+                ]
+              }
+            }
+          })}\uE201`
+        }
+      }
+    };
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(<DilRenderer interactive={chartDil} />);
+      });
+      expect(container.querySelector(".dil-chart-card")).not.toBeNull();
+      expect(container.querySelector("svg.dil-chart-svg")).not.toBeNull();
+      expect(container.querySelector(".dil-code-widget")).toBeNull();
+      expect(container.textContent).toContain("分压输出电压");
+      expect(container.textContent).toContain("电池电压 (V)");
+      expect(container.textContent).not.toContain("charts_widget_v2");
+      expect(container.querySelectorAll("svg.dil-chart-svg circle").length).toBe(3);
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 });

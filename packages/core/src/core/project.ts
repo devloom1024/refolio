@@ -1,6 +1,7 @@
 import type {
   Block,
   BlockOrigin,
+  ContentBlock,
   ConversationDocument,
   ExportAsset,
   Message,
@@ -10,6 +11,7 @@ import type {
   PageCodeBlock,
   PageInitStrategy,
   PageMarkdownBlock,
+  ProjectLogo,
   ProjectPage,
   ProjectSection,
   SourceConversation,
@@ -643,10 +645,20 @@ export function appendSectionsToProject(
     usedPageIds: pageIds,
     usedBlockIds: blockIds
   });
+  const assets = [...(project.assets ?? [])];
+  const sourcesById = new Map(sources.map((source) => [source.id, source]));
+  for (const section of addedSections) {
+    for (const page of section.pages) {
+      const origin = page.blocks[0]?.origin?.conversationId;
+      const source = origin ? sourcesById.get(origin) : undefined;
+      if (source) page.blocks = adoptSourceAssets(page.blocks, source, assets);
+    }
+  }
   return {
     addedSections,
     project: {
       ...project,
+      assets,
       updatedAt: new Date().toISOString(),
       sections: [...project.sections, ...addedSections]
     }
@@ -728,7 +740,8 @@ export function addPageToSection(
   project: StudioProject,
   sectionId: string | undefined,
   title: string,
-  initialBlocks: PageBlock[] = []
+  initialBlocks: PageBlock[] = [],
+  afterPageId?: string
 ): { project: StudioProject; sectionId: string; page: ProjectPage } {
   const { sectionIds, pageIds } = collectUsedProjectIds(project);
   let sections = project.sections;
@@ -760,9 +773,12 @@ export function addPageToSection(
     project: {
       ...project,
       updatedAt: new Date().toISOString(),
-      sections: sections.map((sec) =>
-        sec.id === targetSectionId ? { ...sec, pages: [...sec.pages, page] } : sec
-      )
+      sections: sections.map((sec) => {
+        if (sec.id !== targetSectionId) return sec;
+        const afterIndex = sec.pages.findIndex((existing) => existing.id === afterPageId);
+        const insertIndex = afterIndex === -1 ? sec.pages.length : afterIndex + 1;
+        return { ...sec, pages: [...sec.pages.slice(0, insertIndex), page, ...sec.pages.slice(insertIndex)] };
+      })
     }
   };
 }
@@ -880,15 +896,18 @@ export function addMessageBlocksToPage(
   insertIndex?: number
 ): { project: StudioProject; blocks: PageBlock[] } {
   const msg = source.document.messages.find((m) => m.id === messageId);
-  if (!msg) return { project, blocks: [] };
+  if (!msg || !findPageInProject(project, pageId)) return { project, blocks: [] };
   const { blockIds } = collectUsedProjectIds(project);
-  const blocks = decomposeMessageToPageBlocks(source, msg, blockIds);
-  if (!blocks.length) return { project, blocks: [] };
+  const decomposed = decomposeMessageToPageBlocks(source, msg, blockIds);
+  if (!decomposed.length) return { project, blocks: [] };
+  const assets = [...(project.assets ?? [])];
+  const blocks = adoptSourceAssets(decomposed, source, assets);
 
   return {
     blocks,
     project: {
       ...project,
+      assets,
       updatedAt: new Date().toISOString(),
       sections: project.sections.map((sec) => ({
         ...sec,
@@ -1238,6 +1257,44 @@ export function collectAssetsForSources(
   return merged;
 }
 
+function assetsUsedByBlocks(blocks: PageBlock[], assets: ExportAsset[]): ExportAsset[] {
+  const references = JSON.stringify(blocks);
+  return assets.filter((asset) => {
+    const path = asset.localPath?.replace(/^\.\//, "");
+    return Boolean(path && references.includes(path) || asset.assetHash && references.includes(asset.assetHash)
+      || asset.sourceUrl && references.includes(asset.sourceUrl));
+  });
+}
+
+function adoptSourceAssets(blocks: PageBlock[], source: SourceConversation, assets: ExportAsset[]): PageBlock[] {
+  const pathChanges = new Map<string, string>();
+  for (const asset of assetsUsedByBlocks(blocks, source.document.assets)) {
+    const path = asset.localPath?.replace(/^\.\//, "");
+    if (!path) continue;
+    const matchesAsset = (existing: ExportAsset) =>
+      asset.assetHash ? existing.assetHash === asset.assetHash : existing.sourceUrl === asset.sourceUrl && existing.id === asset.id;
+    const occupied = assets.find((item) => item.localPath === path);
+    const ownedPath = occupied && !matchesAsset(occupied)
+      ? `assets/${shortId("source", source.id + (asset.assetHash ?? asset.id))}/${path.replace(/^assets\//, "")}`
+      : path;
+    if (path !== ownedPath) pathChanges.set(path, ownedPath);
+    if ((asset.assetHash || asset.content) && asset.sourceUrl) pathChanges.set(asset.sourceUrl, ownedPath);
+    if (!assets.some((item) => item.localPath === ownedPath && matchesAsset(item))) {
+      assets.push({ ...asset, localPath: ownedPath });
+    }
+  }
+  if (!pathChanges.size) return blocks;
+  const paths = [...pathChanges.keys()]
+    .sort((a, b) => b.length - a.length)
+    .map((path) => path.replace(/[.*+?^$${}()|[\]\\]/g, "\\$&"));
+  const pattern = new RegExp(`(^|[\\s"'(<=>,]|\\.\\.?/)(${paths.join("|")})(?=$|[\\s"'?#<>)\\]])`, "g");
+  return blocks.map((block) => JSON.parse(JSON.stringify(block, (key, value) =>
+    typeof value === "string" && key !== "sourceTitle"
+      ? value.replace(pattern, (_match: string, prefix: string, path: string) => prefix + (pathChanges.get(path) ?? path))
+      : value
+  )) as PageBlock);
+}
+
 function mimeFromPath(path: string): string {
   const lower = path.toLowerCase();
   if (lower.endsWith(".svg")) return "image/svg+xml";
@@ -1251,7 +1308,8 @@ function mimeFromPath(path: string): string {
 
 export function collectAssetsForBlocks(
   blocks: PageBlock[],
-  sources: Record<string, SourceConversation>
+  sources: Record<string, SourceConversation>,
+  ownedAssets?: ExportAsset[]
 ): ExportAsset[] {
   const sourceIds = new Set<string>();
   const synthetic: ExportAsset[] = [];
@@ -1287,7 +1345,15 @@ export function collectAssetsForBlocks(
     }
   }
 
-  return mergeAssets(collectAssetsForSources(sources, sourceIds), synthetic);
+  const available = ownedAssets ? assetsUsedByBlocks(blocks, ownedAssets) : collectAssetsForSources(sources, sourceIds);
+  const paths = new Set(available.map((asset) => asset.localPath));
+  const assets = [...available];
+  for (const asset of synthetic) {
+    if (paths.has(asset.localPath)) continue;
+    paths.add(asset.localPath);
+    assets.push(asset);
+  }
+  return assets;
 }
 
 export function collectAssetsForProject(
@@ -1300,7 +1366,39 @@ export function collectAssetsForProject(
       allBlocks.push(...page.blocks);
     }
   }
-  return collectAssetsForBlocks(allBlocks, sources);
+  const assets = collectAssetsForBlocks(allBlocks, sources, project.assets);
+  const logoAsset = getProjectLogoAsset(project.logo);
+  return logoAsset ? mergeAssets(assets, [logoAsset]) : assets;
+}
+
+export function getProjectLogoAsset(logo: ProjectLogo | undefined): ExportAsset | undefined {
+  if (!logo || typeof logo.assetHash !== "string" || !/^[a-f0-9]{64}$/.test(logo.assetHash)) return;
+  const extension = logo.mime === "image/png" ? "png"
+    : logo.mime === "image/webp" ? "webp"
+    : logo.mime === "image/jpeg" ? "jpg"
+    : undefined;
+  if (!extension) return;
+
+  let content: Uint8Array | undefined;
+  if (logo.dataUrl !== undefined) {
+    const prefix = `data:${logo.mime};base64,`;
+    if (typeof logo.dataUrl !== "string" || !logo.dataUrl.startsWith(prefix)) return;
+    try {
+      content = Uint8Array.from(atob(logo.dataUrl.slice(prefix.length)), (byte) => byte.charCodeAt(0));
+    } catch {
+      return;
+    }
+  }
+
+  return {
+    id: `project-logo:${logo.assetHash}`,
+    kind: "image",
+    mime: logo.mime,
+    localPath: `assets/images/project-logo-${logo.assetHash}.${extension}`,
+    assetHash: logo.assetHash,
+    content,
+    status: content ? "embedded" : "downloaded"
+  };
 }
 
 function formatCodeBlockMarkdown(block: PageCodeBlock): string {
@@ -1374,6 +1472,14 @@ export function pageBlockToRenderBlocks(block: PageBlock): Block[] {
   }
 }
 
+export function pageBlockToContentBlocks(block: PageBlock): ContentBlock[] {
+  if (block.kind !== "dil-widget") return pageBlockToRenderBlocks(block);
+  if (block.interactive.code || block.interactive.fallbackMarkdown) {
+    return [{ type: "dil", interactive: block.interactive }];
+  }
+  return [{ type: "text", value: block.title || "交互组件" }];
+}
+
 export function pageBlockToPreviewMessage(
   block: PageBlock,
   order = 0,
@@ -1413,7 +1519,7 @@ export function materializePageDocument(
   page: ProjectPage,
   section: ProjectSection | undefined,
   sources: Record<string, SourceConversation>,
-  options: { includeHidden?: boolean } = {}
+  options: { includeHidden?: boolean; assets?: ExportAsset[] } = {}
 ): ConversationDocument {
   const activeBlocks = options.includeHidden
     ? page.blocks
@@ -1463,7 +1569,7 @@ export function materializePageDocument(
     sourceUrl: "",
     source: "api-json",
     messages,
-    assets: collectAssetsForBlocks(activeBlocks, sources),
+    assets: collectAssetsForBlocks(activeBlocks, sources, options.assets),
     metadata: {
       capturedAt: new Date().toISOString(),
       messageCount: messages.length
@@ -1474,7 +1580,7 @@ export function materializePageDocument(
 export function materializeSectionDocument(
   section: ProjectSection,
   sources: Record<string, SourceConversation>,
-  options: { includeHidden?: boolean; includePageHeadings?: boolean } = {}
+  options: { includeHidden?: boolean; includePageHeadings?: boolean; assets?: ExportAsset[] } = {}
 ): ConversationDocument {
   const includePageHeadings = options.includePageHeadings !== false;
   const includedPages = section.pages.filter((p) => p.included !== false);
@@ -1482,7 +1588,7 @@ export function materializeSectionDocument(
   const usedBlocks: PageBlock[] = [];
 
   for (const page of includedPages) {
-    const pageDoc = materializePageDocument(page, section, sources, { includeHidden: options.includeHidden });
+    const pageDoc = materializePageDocument(page, section, sources, options);
     if (pageDoc.messages.length === 0) continue;
     usedBlocks.push(...(options.includeHidden ? page.blocks : page.blocks.filter((b) => b.included !== false)));
 
@@ -1516,7 +1622,7 @@ export function materializeSectionDocument(
     sourceUrl: "",
     source: "api-json",
     messages,
-    assets: collectAssetsForBlocks(usedBlocks, sources),
+    assets: collectAssetsForBlocks(usedBlocks, sources, options.assets),
     metadata: {
       capturedAt: new Date().toISOString(),
       messageCount: messages.length
@@ -1533,6 +1639,7 @@ export function materializeProjectDocument(
   for (const section of project.sections) {
     const secDoc = materializeSectionDocument(section, sources, {
       includeHidden: options.includeHidden,
+      assets: project.assets,
       includePageHeadings: true
     });
     for (const msg of secDoc.messages) {

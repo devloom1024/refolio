@@ -185,6 +185,101 @@ describe("通用 Studio v3 模型 (Project -> Section -> Page -> Atomic PageBloc
     expect(flattened[0]?.kind).toBe("callout");
   });
 
+  it("DIL 顶层含初始为 null 的条件渲染块（如折叠参考解析）时不退化为整页单组件，且合并共享状态的交互对", () => {
+    const lectureCode = `function __dilSafe(evaluate,failureValue){try{return evaluate()}catch{return failureValue}}
+
+DIL.render(__dil.jsx(()=>{
+  const __dilConstants = DIL.useConstants();
+  const [ans1, setAns1] = DIL.useState(false, { key: "ans1" });
+  return __dil.jsx(__dil.Fragment, null,
+    __dil.jsx("title", { size: "xl" }, __dilConstants["0"]),
+    __dil.jsx("row", { align: "center" },
+      __dil.jsx("box", { flex: 1, gap: 1 },
+        __dil.jsx("caption", null, __dilConstants["1"]),
+        __dil.jsx("box", { height: 6, radius: "full", background: "surface-tertiary" },
+          __dil.jsx("box", { width: "66.67%", height: 6, radius: "full", background: "#43876A" })
+        )
+      ),
+      __dil.jsx("title", { size: "sm", color: "secondary" }, __dilConstants["2"])
+    ),
+    __dil.jsx("table", null,
+      __dil.jsx("table-row", null, __dil.jsx("table-cell", { header: true }, "课程信息"), __dil.jsx("table-cell", { header: true }, "内容")),
+      __dil.jsx("table-row", null, __dil.jsx("table-cell", null, "本讲"), __dil.jsx("table-cell", null, "基尔霍夫电压定律"))
+    ),
+    __dil.jsx("text", null, __dilConstants["3"]),
+    __dil.jsx("math", { block: true, value: "\\\\sum U = 0" }),
+    __dilSafe(() => (__dil.jsx("button", { size: "sm", variant: "outline", onClick: () => setAns1(!ans1) }, __dilSafe(() => (ans1 ? "收起参考解析" : "查看参考解析"), null))), null),
+    (__dilSafe(() => (ans1), false)) ? __dil.jsx("box", { border: true, radius: "md", padding: 3 }, __dil.jsx("text", null, __dilConstants["4"])) : null
+  );
+}));`;
+
+    const introCode = `DIL.render(__dil.jsx(()=>{const __dilConstants=DIL.useConstants();return __dil.jsx("text",null,__dilConstants["0"]);},{"key":"body:0"}));`;
+
+    const conv: ConversationDocument = {
+      id: "kvl-conv",
+      title: "KVL 讲义",
+      sourceUrl: "https://chatgpt.com/c/kvl-conv",
+      source: "api-json",
+      messages: [
+        {
+          id: "m-intro",
+          role: "assistant",
+          label: "assistant",
+          order: 0,
+          blocks: [{ type: "markdown", value: "第 26 讲将学习基尔霍夫电压定律。" }],
+          interactive: {
+            kind: "dil",
+            code: introCode,
+            constants: { "0": "第 26 讲将学习基尔霍夫电压定律。" }
+          }
+        },
+        {
+          id: "m-kvl",
+          role: "assistant",
+          label: "assistant",
+          order: 1,
+          blocks: [{ type: "markdown", value: "# 第 26 讲：基尔霍夫电压定律（KVL）" }],
+          interactive: {
+            kind: "dil",
+            code: lectureCode,
+            constants: {
+              "0": "第 26 讲：基尔霍夫电压定律（KVL）",
+              "1": "第一阶段课程进度",
+              "2": "26 / 39",
+              "3": "回路中各元件电压代数和为零。",
+              "4": "参考解析：沿顺时针绕行得 -E + U1 + U2 = 0。"
+            }
+          }
+        }
+      ],
+      assets: [],
+      metadata: { capturedAt: "2026-12-12T00:00:00Z", messageCount: 2 }
+    };
+
+    const src = createSourceConversation(conv);
+
+    // 单节点纯文本 DIL 消息应拆解为可编辑 markdown，而非 dil-widget
+    const introBlocks = decomposeMessageToPageBlocks(src, src.document.messages[0]!, new Set());
+    expect(introBlocks.map((b) => b.kind)).toEqual(["markdown"]);
+    expect(introBlocks[0]?.kind === "markdown" && introBlocks[0].markdown).toBe("第 26 讲将学习基尔霍夫电压定律。");
+
+    // 含初始 null 条件分支的整讲 DIL 消息应正常拆解，且按钮与隐藏解析框合并为同一个交互组件
+    const blocks = decomposeMessageToPageBlocks(src, src.document.messages[1]!, new Set());
+    expect(blocks.map((b) => b.kind)).toEqual(["markdown", "dil-widget", "table", "markdown", "formula", "dil-widget"]);
+    expect(blocks[0]?.kind === "markdown" && blocks[0].markdown).toBe("# 第 26 讲：基尔霍夫电压定律（KVL）");
+    expect(blocks[1]?.kind === "dil-widget" && blocks[1].title).toBe("26 / 39");
+    expect(blocks[2]?.kind === "table" && blocks[2].headers).toEqual(["课程信息", "内容"]);
+    expect(blocks[4]?.kind === "formula" && blocks[4].latex).toBe("\\sum U = 0");
+    const toggleWidget = blocks[5];
+    expect(toggleWidget?.kind).toBe("dil-widget");
+    if (toggleWidget?.kind === "dil-widget") {
+      expect(toggleWidget.title).toBe("查看参考解析");
+      expect(toggleWidget.interactive.constants?.["4"]).toBe("参考解析：沿顺时针绕行得 -E + U1 + U2 = 0。");
+      expect(toggleWidget.interactive.code).toContain("setAns1");
+      expect(toggleWidget.interactive.code).toContain("__dil.Fragment");
+    }
+  });
+
   it("DIL 中的 AsyncImageGroup 自动拆解为保留 Bento 布局与 assetHash 的 image-gallery 块，并支持拆分为独立图片块与 MDX 导出", () => {
     const code = `
 DIL.render(__dil.jsx(() => {
@@ -400,9 +495,17 @@ DIL.render(__dil.jsx(() => {
     singleRefProject = appendSectionsToProject(singleRefProject, [srcA], { strategy: "assistant-per-page" }).project;
     expect(Array.from(getReferencedSourceIds(singleRefProject))).toEqual(["ca"]);
 
-    const projZip = packBundleBytes(createProjectSourceBundle(singleRefProject, sources));
+    const logoHash = "d".repeat(64);
+    const logoBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    singleRefProject.logo = {
+      assetHash: logoHash,
+      mime: "image/png",
+      dataUrl: "data:image/png;base64," + btoa(String.fromCharCode(...logoBytes))
+    };
+    const projZip = packBundleBytes(createProjectSourceBundle(singleRefProject, {}));
     const rawFiles = unzipSync(projZip);
-    expect(rawFiles["sources/ca.json"]).toBeDefined();
+    expect(rawFiles[`assets/images/project-logo-${logoHash}.png`]).toEqual(logoBytes);
+    expect(rawFiles["sources/ca.json"]).toBeUndefined();
     expect(rawFiles["sources/cb.json"]).toBeUndefined();
     expect(strFromU8(rawFiles["workspace.json"]!)).toContain('"schemaVersion": 3');
 
@@ -411,7 +514,12 @@ DIL.render(__dil.jsx(() => {
     if (importedProj.kind === "project") {
       expect(importedProj.project.schemaVersion).toBe(3);
       expect(importedProj.project.title).toBe("仅关联 A 的项目");
-      expect(importedProj.sources).toHaveLength(1);
+      expect(importedProj.project.logo).toEqual({ assetHash: logoHash, mime: "image/png" });
+      expect(importedProj.logoAsset?.content).toEqual(logoBytes);
+      expect(importedProj.sources).toHaveLength(0);
+      expect(importedProj.project.assets).toEqual(expect.arrayContaining([
+        expect.objectContaining({ localPath: "assets/images/ca.png", content: expect.any(Uint8Array) })
+      ]));
     }
   });
 });

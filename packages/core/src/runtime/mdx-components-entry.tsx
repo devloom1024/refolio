@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
 import type { ElementType, PropsWithChildren, ReactNode } from "react";
 import type { InteractiveData } from "../core/contracts";
-import { DIL_RUNTIME_CSS, DilRenderer } from "../core/dil-runtime";
+import { DilRenderer } from "../core/dil-runtime";
+import { DIL_RUNTIME_CSS } from "../core/dil-styles";
 import { MathFormula } from "../core/math";
 
 const STYLE_TAG_ID = "refolio-mdx-runtime-styles";

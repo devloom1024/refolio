@@ -34,6 +34,7 @@ type Config struct {
 	PortFrom       int
 	PortTo         int
 	DataDir        string
+	WorkspaceDir   string
 	Version        string
 	StaticTokens   []string
 	AllowedOrigins []string
@@ -51,6 +52,16 @@ func DefaultDataDir() string {
 		return filepath.Join(".", "data")
 	}
 	return filepath.Join(home, ".refolio")
+}
+
+func DefaultWorkspaceDir(dataDir string) string {
+	if env := strings.TrimSpace(os.Getenv("REFOLIO_WORKSPACE_DIR")); env != "" {
+		return env
+	}
+	if strings.TrimSpace(dataDir) == "" {
+		dataDir = DefaultDataDir()
+	}
+	return filepath.Join(dataDir, "workspace")
 }
 
 func DefaultLocalConfig() Config {
@@ -84,13 +95,15 @@ func DefaultLocalConfig() Config {
 	if ver == "" {
 		ver = DefaultVersion
 	}
+	dataDir := DefaultDataDir()
 	return Config{
 		Mode:           ModeLocal,
 		Host:           host,
 		Port:           port,
 		PortFrom:       DefaultPortFrom,
 		PortTo:         DefaultPortTo,
-		DataDir:        DefaultDataDir(),
+		DataDir:        dataDir,
+		WorkspaceDir:   strings.TrimSpace(os.Getenv("REFOLIO_WORKSPACE_DIR")),
 		Version:        ver,
 		StaticTokens:   tokens,
 		AllowedOrigins: allowed,

@@ -1,25 +1,44 @@
+import type { ContentBlock } from "@refolio/core/content";
 import type {
-  ConversationDocument,
   ExportAsset,
   InteractiveData
 } from "@core/contracts";
-import {
-  parseAnyZipToStudioImport,
-  parseJsonToStudioImport,
-  type StudioImportResult
-} from "@core/project-export";
+import type { StudioImportResult } from "@core/project-export";
+import { parseStudioFile, type ImportWorkerReply } from "./import-parser";
+import { getStudioApiBaseUrl, getStudioAuthToken, getStudioBackendMode } from "../storage/studio-db";
 
 export async function importStudioFile(file: File): Promise<StudioImportResult> {
-  const lower = file.name.toLowerCase();
-  if (lower.endsWith(".zip")) {
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    return parseAnyZipToStudioImport(bytes, file.name.replace(/\.zip$/i, ""));
+  if (typeof Worker !== "undefined" && /\.(zip|json)$/i.test(file.name)) {
+    let worker: Worker | undefined;
+    try {
+      worker = new Worker(new URL("./import-worker.ts", import.meta.url), { type: "module" });
+    } catch {
+      // Some desktop WebViews cannot load module workers from the app origin.
+    }
+    if (worker) {
+      const parser = worker;
+      try {
+        const reply = await new Promise<ImportWorkerReply | null>((resolve) => {
+          parser.onmessage = ({ data }: MessageEvent<ImportWorkerReply>) => resolve(data);
+          parser.onerror = (event) => {
+            event.preventDefault();
+            resolve(null);
+          };
+          parser.onmessageerror = () => resolve(null);
+          try {
+            parser.postMessage(file);
+          } catch {
+            resolve(null);
+          }
+        });
+        if (reply && "error" in reply) throw new Error(reply.error);
+        if (reply) return reply.result;
+      } finally {
+        parser.terminate();
+      }
+    }
   }
-  if (lower.endsWith(".json")) {
-    const raw = JSON.parse(await file.text()) as unknown;
-    return parseJsonToStudioImport(raw, file.name.replace(/\.json$/i, ""));
-  }
-  throw new Error(`不支持的文件类型：${file.name}（请导入 .zip 源包/导出包或 .json 文件）`);
+  return parseStudioFile(file);
 }
 
 function mimeForPath(path: string): string {
@@ -43,8 +62,6 @@ function bytesToDataUrl(mime: string, content: Uint8Array | string): string {
   }
   return `data:${mime};base64,${btoa(binary)}`;
 }
-
-import { getStudioApiBaseUrl, getStudioAuthToken, getStudioBackendMode } from "../storage/studio-db";
 
 export function buildAssetUrlMap(assets: ExportAsset[]): Record<string, string> {
   const map: Record<string, string> = {};
@@ -97,50 +114,42 @@ function rewriteInteractiveUrls(interactive: InteractiveData, urlMap: Record<str
   return cloned;
 }
 
-export function hydrateDocumentWithAssets(
-  doc: ConversationDocument,
+export function hydrateContentBlocksWithAssets(
+  blocks: readonly ContentBlock[],
   urlMap: Record<string, string>
-): ConversationDocument {
+): readonly ContentBlock[] {
   const entries = Object.entries(urlMap);
-  if (!entries.length) return doc;
+  if (!entries.length) return blocks;
 
-  return {
-    ...doc,
-    messages: doc.messages.map((message) => ({
-      ...message,
-      blocks: message.blocks.map((block) => {
-        if (block.type === "image") {
-          const hit = urlMap[block.src] || urlMap[block.src.replace(/^\.\.?\//, "")];
-          return hit ? { ...block, src: hit } : block;
-        }
-        if (block.type === "image-gallery") {
-          return {
-            ...block,
-            images: block.images.map((img) => {
-              const hit = urlMap[img.src]
-                || urlMap[img.src.replace(/^\.\.?\//, "")]
-                || (img.assetHash ? urlMap[img.assetHash] : undefined);
-              return hit ? { ...img, src: hit } : img;
-            })
-          };
-        }
-        if (block.type === "markdown") {
-          let value = block.value;
-          for (const [path, url] of entries) {
-            if (!path.startsWith("assets/")) continue;
-            value = value.split(`./${path}`).join(url);
-            value = value.split(`../${path}`).join(url);
-            value = value.split(path).join(url);
-          }
-          return { ...block, value };
-        }
-        return block;
-      }),
-      ...(message.interactive ? { interactive: rewriteInteractiveUrls(message.interactive, urlMap) } : {})
-    })),
-    assets: doc.assets.map((asset) => ({
-      ...asset,
-      sourceUrl: asset.localPath ? urlMap[asset.localPath] || asset.sourceUrl : asset.sourceUrl
-    }))
-  };
+  return blocks.map((block) => {
+    if (block.type === "image") {
+      const hit = urlMap[block.src] || urlMap[block.src.replace(/^\.\.?\//, "")];
+      return hit ? { ...block, src: hit } : block;
+    }
+    if (block.type === "image-gallery") {
+      return {
+        ...block,
+        images: block.images.map((image) => {
+          const hit = urlMap[image.src]
+            || urlMap[image.src.replace(/^\.\.?\//, "")]
+            || (image.assetHash ? urlMap[image.assetHash] : undefined);
+          return hit ? { ...image, src: hit } : image;
+        })
+      };
+    }
+    if (block.type === "markdown" && block.value.includes("assets/")) {
+      let value = block.value;
+      for (const [path, url] of entries) {
+        if (!path.startsWith("assets/")) continue;
+        value = value.split(`./${path}`).join(url);
+        value = value.split(`../${path}`).join(url);
+        value = value.split(path).join(url);
+      }
+      return { ...block, value };
+    }
+    if (block.type === "dil") {
+      return { ...block, interactive: rewriteInteractiveUrls(block.interactive, urlMap) };
+    }
+    return block;
+  });
 }

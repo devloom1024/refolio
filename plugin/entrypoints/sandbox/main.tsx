@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { ConversationDocument, MessageExclusions } from "@core/contracts";
-import { DIL_RUNTIME_CSS } from "@core/dil-runtime";
+import { DilControlsProvider } from "@refolio/core/dil";
+import { DIL_RUNTIME_CSS } from "@refolio/core/dil/styles";
 import { splitDilToIdiomaticMdx, type MdxSplitResult, type SplitTarget } from "@core/mdx-splitter";
 import { clearMessageExclusions, toggleMessageExclusion } from "@core/segments";
 import { LONG_TASK_BUDGET_MS, yieldToMain } from "@core/yield";
-import { ConversationPreview, EXPORT_PAGE_CSS, type PreviewTrimConfig } from "@runtime/ConversationPreview";
+import { ConversationPreview, EXPORT_PAGE_CSS, type PreviewTrimConfig } from "@refolio/core/conversation-preview";
+import { shadcnDilControls } from "@refolio/ui/dil-controls";
+import "@refolio/ui/styles.css";
 
 type SandboxMessage =
   | {
@@ -139,7 +142,9 @@ function SandboxApp() {
     <>
       <style>{`${DIL_RUNTIME_CSS}\n${EXPORT_PAGE_CSS}`}</style>
       {doc && doc.messages.length > 0 ? (
-        <ConversationPreview doc={doc} compact trimConfig={trimConfig} />
+        <DilControlsProvider controls={shadcnDilControls}>
+          <ConversationPreview doc={doc} compact trimConfig={trimConfig} />
+        </DilControlsProvider>
       ) : (
         <div className="export-empty">
           <span>{emptyMessage}</span>

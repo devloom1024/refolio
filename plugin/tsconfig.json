@@ -8,8 +8,6 @@
     "noEmit": true,
     "baseUrl": ".",
     "paths": {
-      "@/components/ui/*": ["../packages/ui/src/components/ui/*"],
-      "@ui/*": ["../packages/ui/src/components/ui/*"],
       "@/*": ["./src/*"],
       "@core/*": ["../packages/core/src/core/*"],
       "@runtime/*": ["../packages/core/src/runtime/*"]
@@ -18,5 +16,5 @@
     "skipLibCheck": true,
     "lib": ["ES2023", "DOM", "DOM.Iterable"]
   },
-  "include": ["src", "entrypoints", "tests", "vitest.config.ts", "wxt.config.ts", "../packages/ui/src"]
+  "include": ["src", "entrypoints", "tests", "vitest.config.ts", "wxt.config.ts"]
 }

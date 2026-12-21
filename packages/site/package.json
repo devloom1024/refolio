@@ -5,14 +5,20 @@
   "license": "MIT",
   "private": true,
   "type": "module",
+  "bin": {
+    "refolio": "./dist/refolio.mjs"
+  },
   "scripts": {
     "build:runtime": "node scripts/build-site-runtime.mjs",
+    "build:cli": "node scripts/build-cli.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@refolio/core": "0.8.0",
     "katex": "^0.19.1",
+    "parse5": "^7.3.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

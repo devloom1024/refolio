@@ -1,0 +1,23 @@
+.dil-root :is(.dil-card, .dil-box)[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+.dil-root :is(.dil-card, .dil-box)[data-theme="light"] {
+  color-scheme: light;
+}
+
+/* An explicitly themed DIL surface can override the application's color scheme. */
+.dil-root :is(.dil-card, .dil-box)[data-theme] {
+  --background: var(--dil-bg);
+  --foreground: var(--dil-text);
+  --primary: var(--dil-primary-bg);
+  --primary-foreground: var(--dil-primary-fg);
+  --secondary: var(--dil-surface-2);
+  --secondary-foreground: var(--dil-title);
+  --muted: var(--dil-surface-3);
+  --muted-foreground: var(--dil-muted);
+  --destructive: var(--dil-danger);
+  --border: var(--dil-border);
+  --input: var(--dil-border-strong);
+  --ring: var(--dil-muted);
+}

@@ -16,16 +16,16 @@ import (
 	"time"
 
 	"github.com/devloom1024/refolio/studio/internal/api"
-	"github.com/devloom1024/refolio/studio/internal/blob"
 	"github.com/devloom1024/refolio/studio/internal/config"
-	"github.com/devloom1024/refolio/studio/internal/db"
+	"github.com/devloom1024/refolio/studio/internal/credentials"
 	"github.com/devloom1024/refolio/studio/internal/sitepublish"
+	"github.com/devloom1024/refolio/studio/internal/workspace"
 )
 
 type StudioServer struct {
 	cfg      config.Config
-	store    *db.Store
-	blobs    *blob.Store
+	creds    *credentials.Store
+	ws       *workspace.Store
 	api      *api.Handler
 	httpSrv  *http.Server
 	listener net.Listener
@@ -61,33 +61,44 @@ func New(opts Options) (*StudioServer, error) {
 	if cfg.Mode != config.ModeRemote && cfg.LocalSessionToken == "" {
 		cfg.LocalSessionToken = newLocalSessionToken()
 	}
+	credsPath := filepath.Join(cfg.DataDir, "credentials.json")
+	credStore, err := credentials.Open(credsPath)
+	if err != nil {
+		return nil, err
+	}
 
-	dbPath := filepath.Join(cfg.DataDir, "studio.db")
-	store, err := db.Open(dbPath)
+	// If no explicit workspace directory was requested, reopen the user's last active workspace if it exists.
+	if cfg.WorkspaceDir == "" {
+		if saved := strings.TrimSpace(credStore.GetActiveWorkspace()); saved != "" {
+			if info, statErr := os.Stat(saved); statErr == nil && info.IsDir() {
+				cfg.WorkspaceDir = saved
+			}
+		}
+		if cfg.WorkspaceDir == "" {
+			cfg.WorkspaceDir = config.DefaultWorkspaceDir(cfg.DataDir)
+		}
+	}
+
+	wsStore, err := workspace.Open(cfg.WorkspaceDir)
 	if err != nil {
 		return nil, err
 	}
-	blobStore, err := blob.NewStore(filepath.Join(cfg.DataDir, "blobs"))
-	if err != nil {
-		_ = store.Close()
-		return nil, err
-	}
+	_ = credStore.SetActiveWorkspace(wsStore.Root())
 
 	listener, actualPort, err := listenWithFallback(cfg)
 	if err != nil {
-		_ = store.Close()
+		_ = wsStore.Close()
 		return nil, err
 	}
 
-	apiHandler, err := api.NewHandler(cfg, store, blobStore, actualPort, opts.OnPairRequest)
+	apiHandler, err := api.NewHandler(cfg, credStore, wsStore, actualPort, opts.OnPairRequest)
 	if err != nil {
 		_ = listener.Close()
-		_ = store.Close()
+		_ = wsStore.Close()
 		return nil, err
 	}
 
-	publishedDir := filepath.Join(cfg.DataDir, "published")
-	rootHandler := buildRootHandler(cfg, apiHandler, opts.StaticFS, publishedDir)
+	rootHandler := buildRootHandler(cfg, apiHandler, opts.StaticFS)
 	httpSrv := &http.Server{
 		Handler:           rootHandler,
 		ReadHeaderTimeout: 15 * time.Second,
@@ -95,8 +106,8 @@ func New(opts Options) (*StudioServer, error) {
 
 	return &StudioServer{
 		cfg:      cfg,
-		store:    store,
-		blobs:    blobStore,
+		creds:    credStore,
+		ws:       wsStore,
 		api:      apiHandler,
 		httpSrv:  httpSrv,
 		listener: listener,
@@ -219,7 +230,7 @@ func servePublishedSite(w http.ResponseWriter, r *http.Request, publishedDir str
 	http.NotFound(w, r)
 }
 
-func buildRootHandler(cfg config.Config, apiHandler *api.Handler, staticFS fs.FS, publishedDir string) http.Handler {
+func buildRootHandler(cfg config.Config, apiHandler *api.Handler, staticFS fs.FS) http.Handler {
 	var fileServer http.Handler
 	if staticFS != nil {
 		fileServer = http.FileServer(http.FS(staticFS))
@@ -230,6 +241,8 @@ func buildRootHandler(cfg config.Config, apiHandler *api.Handler, staticFS fs.FS
 			apiHandler.ServeHTTP(w, r)
 			return
 		}
+
+		publishedDir := apiHandler.PublishedDir()
 
 		// Local / Desktop mode: Admin UI at "/", published static reader preview at "/site/"
 		if cfg.Mode != config.ModeRemote {
@@ -282,12 +295,15 @@ func (s *StudioServer) API() *api.Handler {
 	return s.api
 }
 
-func (s *StudioServer) Store() *db.Store {
-	return s.store
+func (s *StudioServer) Credentials() *credentials.Store {
+	return s.creds
 }
 
-func (s *StudioServer) Blobs() *blob.Store {
-	return s.blobs
+func (s *StudioServer) Workspace() *workspace.Store {
+	if s.api != nil {
+		return s.api.Workspace()
+	}
+	return s.ws
 }
 
 func (s *StudioServer) LocalSessionToken() string {
@@ -315,8 +331,8 @@ func (s *StudioServer) Close(ctx context.Context) error {
 			errs = append(errs, err)
 		}
 	}
-	if s.store != nil {
-		if err := s.store.Close(); err != nil {
+	if ws := s.Workspace(); ws != nil {
+		if err := ws.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}

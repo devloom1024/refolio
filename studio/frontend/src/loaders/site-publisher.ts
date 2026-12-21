@@ -1,6 +1,8 @@
 import { strToU8, zipSync } from "fflate";
-import type { SiteConfig, SourceConversation, StudioProject } from "@core/contracts";
-import { buildStaticSite, slugify, type SiteBuildResult } from "@site/index";
+import type { SiteConfig, SiteThemePack, SourceConversation } from "@core/contracts";
+import type { WorkspaceSiteConfig } from "@core/workspace-schema";
+import { buildWorkspaceSite, slugify, type SiteBuildResult } from "@site/index";
+import { toWorkspaceLoadedProject, type StudioMdxProject } from "../lib/workspace-project";
 import {
   getStudioApiBaseUrl,
   getStudioBackendMode,
@@ -37,15 +39,52 @@ export function toBackendPublishRequest(result: SiteBuildResult): BackendPublish
   return { files, assetRefs };
 }
 
+function toWorkspaceSiteConfig(config: SiteConfig, projectOrder: string[]): WorkspaceSiteConfig {
+  return {
+    schemaVersion: 1,
+    title: config.title,
+    description: config.description,
+    basePath: config.basePath || "/",
+    ...(config.siteUrl ? { siteUrl: config.siteUrl } : {}),
+    theme: config.themeId || config.theme || "minimal",
+    ...(config.accentColor ? { accentColor: config.accentColor } : {}),
+    footerText: config.footerText,
+    showSourceAttribution: Boolean(config.showSourceAttribution),
+    projectOrder,
+    navLinks: config.navLinks || []
+  };
+}
+
 export function compileStaticSite(
   config: SiteConfig,
-  projects: StudioProject[],
+  projects: StudioMdxProject[],
   sources: Record<string, SourceConversation>
 ): SiteBuildResult {
   if (projects.length === 0) {
     throw new Error("请至少勾选 1 个包含页面的教程项目进行发布");
   }
-  const result = buildStaticSite({ config, projects, sources });
+  const themes: Record<string, SiteThemePack> = {};
+  for (const t of config.customThemes || []) {
+    themes[t.id] = t;
+  }
+
+  const loadedProjects = projects.map((project) => ({
+    ...toWorkspaceLoadedProject(project),
+    config: {
+      ...toWorkspaceLoadedProject(project).config,
+      publishStatus: "published" as const
+    }
+  }));
+
+  const result = buildWorkspaceSite({
+    siteConfig: toWorkspaceSiteConfig(config, projects.map((p) => p.slug)),
+    projects: loadedProjects,
+    assets: {},
+    sources,
+    themes,
+    allowDiskAssets: true
+  });
+
   if (result.stats.pageCount === 0) {
     throw new Error("所选项目暂无可发布的页面内容");
   }
@@ -54,7 +93,7 @@ export function compileStaticSite(
 
 export async function publishStaticSiteAsync(
   config: SiteConfig,
-  projects: StudioProject[],
+  projects: StudioMdxProject[],
   sources: Record<string, SourceConversation>
 ): Promise<{ result: SiteBuildResult; status: SitePublishStatus }> {
   const result = compileStaticSite(config, projects, sources);
@@ -65,7 +104,7 @@ export async function publishStaticSiteAsync(
 
 export async function exportStaticSiteZipAsync(
   config: SiteConfig,
-  projects: StudioProject[],
+  projects: StudioMdxProject[],
   sources: Record<string, SourceConversation>
 ): Promise<{ result: SiteBuildResult; output: StudioExportOutput }> {
   const result = compileStaticSite(config, projects, sources);

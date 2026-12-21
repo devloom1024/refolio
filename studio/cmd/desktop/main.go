@@ -46,15 +46,19 @@ func main() {
 	cfg.Mode = config.ModeDesktop
 
 	var (
-		port    = flag.Int("port", cfg.Port, "preferred local API port (auto-fallbacks across 18475-18479)")
-		dataDir = flag.String("data", cfg.DataDir, "data directory for SQLite DB and asset blobs")
-		verbose = flag.Bool("verbose", false, "also mirror logs to stderr")
+		port         = flag.Int("port", cfg.Port, "preferred local API port (auto-fallbacks across 18475-18479)")
+		dataDir      = flag.String("data", cfg.DataDir, "machine-local config directory (credentials.json, logs)")
+		workspaceDir = flag.String("workspace", cfg.WorkspaceDir, "Refolio Workspace Git directory")
+		verbose      = flag.Bool("verbose", false, "also mirror logs to stderr")
 	)
 	flag.Parse()
 
 	cfg.Host = config.DefaultHost
 	cfg.Port = *port
 	cfg.DataDir = *dataDir
+	if strings.TrimSpace(*workspaceDir) != "" {
+		cfg.WorkspaceDir = *workspaceDir
+	}
 
 	logFile := setupDesktopLogger(cfg.DataDir, *verbose)
 	if logFile != nil {
@@ -76,7 +80,7 @@ func main() {
 	}
 
 	var assetHandler http.Handler
-	if frontendFS != nil {
+	if frontendFS != nil || strings.TrimSpace(os.Getenv("FRONTEND_DEVSERVER_URL")) != "" {
 		assetHandler = application.AssetFileServerFS(frontendFS)
 	} else {
 		assetHandler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -115,6 +119,10 @@ func main() {
 					}
 					if r.Method == http.MethodPost && r.URL.Path == "/api/desktop/open-url" {
 						handleDesktopOpenURL(w, r, app, srv)
+						return
+					}
+					if r.Method == http.MethodPost && r.URL.Path == "/api/desktop/pick-directory" {
+						handleDesktopPickDirectory(w, app, mainWindow)
 						return
 					}
 					if (strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api") && srv != nil {
@@ -368,6 +376,31 @@ func handleDesktopSaveFile(
 		return
 	}
 	writeDesktopJSON(w, http.StatusOK, map[string]any{"ok": true, "saved": true, "path": chosenPath})
+}
+
+func handleDesktopPickDirectory(
+	w http.ResponseWriter,
+	app *application.App,
+	win *application.WebviewWindow,
+) {
+	dialog := app.Dialog.OpenFile().
+		SetTitle("选择或新建 Refolio 工作区目录").
+		CanChooseDirectories(true).
+		CanChooseFiles(false).
+		CanCreateDirectories(true)
+	if win != nil {
+		dialog.AttachToWindow(win)
+	}
+	chosenPath, err := dialog.PromptForSingleSelection()
+	if err != nil {
+		writeDesktopJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if strings.TrimSpace(chosenPath) == "" {
+		writeDesktopJSON(w, http.StatusOK, map[string]any{"ok": true, "cancelled": true})
+		return
+	}
+	writeDesktopJSON(w, http.StatusOK, map[string]any{"ok": true, "path": chosenPath})
 }
 
 func writeDesktopJSON(w http.ResponseWriter, status int, payload any) {

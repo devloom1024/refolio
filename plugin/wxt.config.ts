@@ -6,8 +6,6 @@ export default defineConfig({
     plugins: [tailwindcss()],
     resolve: {
       alias: [
-        { find: "@/components/ui", replacement: new URL("../packages/ui/src/components/ui", import.meta.url).pathname },
-        { find: "@ui", replacement: new URL("../packages/ui/src/components/ui", import.meta.url).pathname },
         { find: "@", replacement: new URL("./src", import.meta.url).pathname },
         { find: "@core", replacement: new URL("../packages/core/src/core", import.meta.url).pathname },
         { find: "@runtime", replacement: new URL("../packages/core/src/runtime", import.meta.url).pathname }

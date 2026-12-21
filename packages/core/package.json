@@ -5,6 +5,12 @@
   "license": "MIT",
   "private": true,
   "type": "module",
+  "exports": {
+    "./content": "./src/runtime/ContentDocumentView.tsx",
+    "./conversation-preview": "./src/runtime/ConversationPreview.tsx",
+    "./dil": "./src/core/dil-runtime.tsx",
+    "./dil/styles": "./src/core/dil-styles.ts"
+  },
   "scripts": {
     "build:runtime": "node scripts/build-html-runtime.mjs",
     "test": "vitest run",
@@ -15,11 +21,19 @@
     "fflate": "^0.8.3",
     "katex": "^0.19.1",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "remark-frontmatter": "^5.0.0",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0",
+    "remark-mdx": "^3.1.1",
+    "remark-parse": "^11.0.0",
+    "unified": "^11.0.5",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@types/jsdom": "^21.1.7",
     "@types/katex": "^0.16.8",
+    "@types/mdast": "^4.0.4",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "jsdom": "^26.0.0",

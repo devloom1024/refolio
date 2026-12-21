@@ -107,12 +107,18 @@ docker run -d -p 18475:18475 -v refolio-data:/data -e REFOLIO_AUTH_TOKEN="rfl_yo
 ### 4. 本地开发热重载
 
 ```bash
-# 终端 1：启动 Go 本地 API 服务
-cd studio && go run ./cmd/server
+# Web 一键开发模式（自动启动 Go 本地 API 服务 + Vite 前端热更新，浏览器打开 http://127.0.0.1:4175）
+npm run dev:web
 
-# 终端 2：启动 React 前端开发服务器（自动代理 /api 到 127.0.0.1:18475）
-npm run dev:studio
+# 桌面端一键开发模式（自动启动 Vite 前端热更新 + Wails v3 桌面窗口）
+npm run dev:desktop
+
+# 如需自定义端口或数据目录，可通过 -- 透传参数：
+# npm run dev:web -- --port 18476 --frontend-port 4176 --data /tmp/refolio-dev
+# npm run dev:desktop -- --data /tmp/refolio-dev
 ```
+
+> 如需单独启动前端 Vite 开发服务器（自动代理 `/api` 与 `/site` 到本地后端），仍可运行 `npm run dev:studio`。
 
 ---
 

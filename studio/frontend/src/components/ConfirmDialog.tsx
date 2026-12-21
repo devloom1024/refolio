@@ -7,7 +7,7 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-} from "@ui/alert-dialog";
+} from "@refolio/ui/components/alert-dialog";
 
 type ConfirmDialogProps = {
   open: boolean;

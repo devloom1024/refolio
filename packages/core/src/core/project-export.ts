@@ -15,7 +15,7 @@ import {
   createMdxBundle,
   renderSingleMarkdownWithSplits
 } from "./bundle";
-import { DIL_RUNTIME_CSS } from "./dil-runtime";
+import { DIL_RUNTIME_CSS } from "./dil-styles";
 import { INTERACTIVE_HTML_RUNTIME_JS } from "./generated-html-runtime";
 import { MDX_RUNTIME_COMPONENTS_JS } from "./generated-mdx-runtime";
 import { isConversationDocument } from "./source-bundle";
@@ -23,7 +23,7 @@ import {
   collectAssetsForProject,
   collectAssetsForSources,
   createSourceConversation,
-  getReferencedSourceIds,
+  getProjectLogoAsset,
   materializePageDocument,
   materializeProjectDocument,
   materializeSectionDocument
@@ -48,7 +48,7 @@ type SerializedStudioPackageManifest = {
 };
 
 export type StudioImportResult =
-  | { kind: "project"; project: StudioProject; sources: SourceConversation[] }
+  | { kind: "project"; project: StudioProject; sources: SourceConversation[]; logoAsset?: ExportAsset }
   | { kind: "sources"; sources: SourceConversation[] };
 
 function safeFileSegment(raw: string, maxLen = 64): string {
@@ -198,21 +198,22 @@ export function createProjectSourceBundle(
   project: StudioProject,
   allSources: Record<string, SourceConversation>
 ): ExportBundle {
-  const referencedIds = getReferencedSourceIds(project);
-  const referencedSources = Array.from(referencedIds)
-    .map((id) => allSources[id])
-    .filter((s): s is SourceConversation => Boolean(s));
-
-  const baseBundle = createSourcesOnlyBundle(referencedSources, project.title);
   const projectAssets = collectAssetsForProject(project, allSources);
-  const manifestFile = baseBundle.files.find((f) => f.path === "workspace.json");
+  const baseBundle = createSourcesOnlyBundle([], project.title);
+  const manifestFile = baseBundle.files.find((file) => file.path === "workspace.json");
   if (manifestFile && typeof manifestFile.content === "string") {
-    const parsed = JSON.parse(manifestFile.content) as SerializedStudioPackageManifest;
-    parsed.packageKind = "project";
-    parsed.project = project;
-    parsed.assets = stripAssetContent(projectAssets);
-    manifestFile.content = JSON.stringify(parsed, null, 2);
+    const manifest = JSON.parse(manifestFile.content) as SerializedStudioPackageManifest;
+    manifest.packageKind = "project";
+    manifest.project = {
+      ...project,
+      assets: stripAssetContent(projectAssets),
+      ...(project.logo ? { logo: { assetHash: project.logo.assetHash, mime: project.logo.mime } } : {})
+    };
+    manifest.assets = stripAssetContent(projectAssets);
+    manifestFile.content = JSON.stringify(manifest, null, 2);
   }
+  const readme = baseBundle.files.find((file) => file.path === "README.md");
+  if (readme) readme.content = `# ${project.title}\n\n在 Refolio 中导入此项目包可继续编辑。`;
 
   const writtenPaths = new Set(baseBundle.files.map((f) => f.path));
   for (const asset of projectAssets) {
@@ -245,6 +246,8 @@ export function parseAnyZipToStudioImport(
       const manifest = raw as unknown as SerializedStudioPackageManifest;
       const allAssets = attachAssetsFromZip((manifest.assets || []) as ExportAsset[], files);
       const assetByPath = new Map(allAssets.filter((a) => a.localPath).map((a) => [a.localPath!, a]));
+      const projectLogoPath = getProjectLogoAsset(manifest.project?.logo)?.localPath;
+      const sourceAssets = projectLogoPath ? allAssets.filter((asset) => asset.localPath !== projectLogoPath) : allAssets;
 
       const sources: SourceConversation[] = [];
       for (const entry of manifest.sourceEntries) {
@@ -256,7 +259,7 @@ export function parseAnyZipToStudioImport(
           const norm = a.localPath?.replace(/^\.\//, "");
           return norm && assetByPath.has(norm) ? assetByPath.get(norm)! : a;
         });
-        const finalAssets = hydratedAssets.length > 0 ? hydratedAssets : allAssets;
+        const finalAssets = hydratedAssets.length > 0 ? hydratedAssets : sourceAssets;
         sources.push(createSourceConversation(
           { ...conv, id: entry.id, assets: finalAssets },
           {
@@ -268,7 +271,8 @@ export function parseAnyZipToStudioImport(
       }
 
       if (manifest.packageKind === "project" && manifest.project) {
-        return { kind: "project", project: manifest.project, sources };
+        const logoAsset = projectLogoPath ? assetByPath.get(projectLogoPath) : undefined;
+        return { kind: "project", project: { ...manifest.project, assets: sourceAssets }, sources, logoAsset };
       }
       return { kind: "sources", sources };
     }
@@ -371,7 +375,7 @@ function buildUnitDescriptors(
         title: sec.title,
         path,
         depth: 1,
-        doc: materializeSectionDocument(sec, sources, { includePageHeadings: true })
+        doc: materializeSectionDocument(sec, sources, { includePageHeadings: true, assets: project.assets })
       };
     });
   }
@@ -404,7 +408,7 @@ function buildUnitDescriptors(
         sectionTitle: sec.title,
         path,
         depth: 1,
-        doc: materializePageDocument(page, sec, sources)
+        doc: materializePageDocument(page, sec, sources, { assets: project.assets })
       });
     });
   });

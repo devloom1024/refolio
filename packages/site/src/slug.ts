@@ -11,6 +11,10 @@ export function escapeXml(value: string): string {
   return escapeHtml(value);
 }
 
+export function normalizeHeadingText(value: string): string {
+  return value.normalize("NFKC").trim().toLowerCase().replace(/\s+/g, "");
+}
+
 export function escapeInlineJson(value: unknown): string {
   return JSON.stringify(value)
     .replace(/</g, "\\u003c")

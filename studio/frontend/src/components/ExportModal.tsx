@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { Download } from "lucide-react";
 import type { ExportFormat, ExportSettings, ExportSplitMode } from "@core/contracts";
-import { Button } from "@ui/button";
-import { Checkbox } from "@ui/checkbox";
+import { Button } from "@refolio/ui/components/button";
+import { Checkbox } from "@refolio/ui/components/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -10,7 +10,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@ui/dialog";
+} from "@refolio/ui/components/dialog";
 
 type ExportModalProps = {
   projectTitle: string;
@@ -62,7 +62,7 @@ export function ExportModal({
   onExport,
   onClose
 }: ExportModalProps) {
-  const [format, setFormat] = useState<ExportFormat>("html-package");
+  const [format, setFormat] = useState<ExportFormat>(pageCount > 0 ? "html-package" : "source-package");
   const [splitMode, setSplitMode] = useState<ExportSplitMode>(
     initialSettings.splitMode === "single" || initialSettings.splitMode === "per-section"
       ? initialSettings.splitMode
@@ -91,12 +91,12 @@ export function ExportModal({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4 text-xs">
+        <div className="studio-scroll-region min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4 text-xs">
           {/* Format cards */}
           <div className="space-y-2">
             <div className="font-semibold text-foreground">1. 选择导出格式</div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="group" aria-label="导出格式">
-              {FORMAT_CARDS.map((card) => (
+              {FORMAT_CARDS.filter((card) => pageCount > 0 || card.id === "source-package").map((card) => (
                 <button
                   key={card.id}
                   type="button"

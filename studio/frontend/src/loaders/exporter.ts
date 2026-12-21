@@ -1,5 +1,7 @@
+import { strToU8, zipSync } from "fflate";
 import {
   DEFAULT_EXPORT_SETTINGS,
+  DEFAULT_SITE_CONFIG,
   type ExportAsset,
   type ExportBundle,
   type ExportFormat,
@@ -8,12 +10,16 @@ import {
   type StudioProject
 } from "@core/contracts";
 import { buildExportFilename } from "@core/export";
+import { parseMdxPage } from "@core/mdx-document";
 import { collectAssetsForProject } from "@core/project";
 import {
   createProjectExportBundle,
   createSourcesOnlyBundle,
   packBundleBytes
 } from "@core/project-export";
+import { resolveWorkspaceAssetPath, serializeProjectConfigYaml } from "@core/workspace-schema";
+import { buildWorkspaceSite } from "@site/workspace-builder";
+import { toWorkspaceLoadedProject, toWorkspaceProjectConfig, type StudioMdxProject } from "../lib/workspace-project";
 import {
   getStudioApiBaseUrl,
   getStudioAuthToken,
@@ -181,6 +187,125 @@ export async function exportSourcesPackAsync(
     filename,
     mime: "application/zip",
     blob: new Blob([bytes as unknown as BlobPart], { type: "application/zip" })
+  };
+}
+
+export async function exportWorkspaceProjectAsync(
+  project: StudioMdxProject,
+  sources: Record<string, SourceConversation>,
+  format: ExportFormat,
+  settings: ExportSettings = DEFAULT_EXPORT_SETTINGS
+): Promise<StudioExportOutput> {
+  const filename = buildExportFilename({
+    documentTitle: project.title,
+    format,
+    splitMode: settings.splitMode
+  });
+
+  // 1. Offline HTML package -> compile via Phase 2 buildWorkspaceSite
+  if (format === "html" || format === "html-package") {
+    const built = buildWorkspaceSite({
+      siteConfig: {
+        schemaVersion: 1,
+        title: project.title,
+        description: project.description || DEFAULT_SITE_CONFIG.description,
+        basePath: "/",
+        theme: "minimal",
+        footerText: DEFAULT_SITE_CONFIG.footerText,
+        showSourceAttribution: false,
+        projectOrder: [project.slug]
+      },
+      projects: [{ ...toWorkspaceLoadedProject(project), config: { ...toWorkspaceProjectConfig(project), publishStatus: "published" } }],
+      assets: {},
+      sources,
+      includeDrafts: true,
+      allowDiskAssets: true
+    });
+
+    if (getStudioBackendMode() !== "memory" && built.diskAssetRefs.length > 0) {
+      const files: BackendZipRequest["files"] = built.files.map((f) =>
+        typeof f.content === "string"
+          ? { path: f.path, content: f.content, encoding: "utf8" }
+          : { path: f.path, content: bytesToBase64(f.content), encoding: "base64" }
+      );
+      const blob = await packZipOnBackend({
+        filename,
+        files,
+        assetRefs: built.diskAssetRefs.map((r) => ({ path: r.path, assetHash: r.assetHash }))
+      });
+      return { filename, mime: "application/zip", blob };
+    }
+
+    const zipBytes = zipSync(
+      Object.fromEntries(
+        built.files.map((f) => [f.path, typeof f.content === "string" ? strToU8(f.content) : f.content])
+      )
+    );
+    return {
+      filename,
+      mime: "application/zip",
+      blob: new Blob([zipBytes as unknown as BlobPart], { type: "application/zip" })
+    };
+  }
+
+  // 2. Single pure Markdown text
+  if (format === "markdown" && settings.splitMode === "single") {
+    const combined = project.sections
+      .flatMap((sec) => sec.pages.map((p) => `# ${p.title}\n\n${parseMdxPage(p.rawMdx, { fileSlug: p.slug }).body.trim()}`))
+      .join("\n\n---\n\n");
+    return {
+      filename,
+      mime: "text/markdown;charset=utf-8",
+      blob: new Blob([`${combined}\n`], { type: "text/markdown;charset=utf-8" })
+    };
+  }
+
+  // 3. Workspace MDX / Markdown / Source package ZIP (projects/<slug>/ + assets/)
+  const files: BackendZipRequest["files"] = [
+    {
+      path: `projects/${project.slug}/project.yaml`,
+      content: serializeProjectConfigYaml(toWorkspaceProjectConfig(project)),
+      encoding: "utf8"
+    }
+  ];
+  const assetRefsMap = new Map<string, string>();
+  if (project.logoPath) {
+    const resolved = resolveWorkspaceAssetPath(project.logoPath);
+    if (resolved) assetRefsMap.set(resolved, resolved.replace(/^assets\//, ""));
+  }
+
+  for (const sec of project.sections) {
+    for (const page of sec.pages) {
+      files.push({
+        path: `projects/${project.slug}/${page.slug}.mdx`,
+        content: page.rawMdx,
+        encoding: "utf8"
+      });
+      const parsed = parseMdxPage(page.rawMdx, { fileSlug: page.slug });
+      for (const ap of parsed.assetPaths) {
+        assetRefsMap.set(ap, ap.replace(/^assets\//, ""));
+      }
+    }
+  }
+  for (const [widgetPath, data] of Object.entries(project.widgets)) {
+    files.push({
+      path: `projects/${project.slug}/${widgetPath}`,
+      content: `${JSON.stringify(data, null, 2)}\n`,
+      encoding: "utf8"
+    });
+  }
+
+  const assetRefs = Array.from(assetRefsMap.entries()).map(([path, assetHash]) => ({ path, assetHash }));
+  if (getStudioBackendMode() !== "memory" && assetRefs.length > 0) {
+    const blob = await packZipOnBackend({ filename, files, assetRefs });
+    return { filename, mime: "application/zip", blob };
+  }
+
+  const zipBytes = zipSync(Object.fromEntries(files.map((f) => [f.path, strToU8(f.content)])));
+  return {
+    filename,
+    mime: "application/zip",
+    blob: new Blob([zipBytes as unknown as BlobPart], { type: "application/zip" })
   };
 }
 

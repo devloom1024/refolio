@@ -25,13 +25,16 @@
     "typecheck:site": "npm --workspace packages/site run typecheck",
     "typecheck:plugin": "npm --workspace plugin run typecheck",
     "typecheck:studio": "npm --workspace studio/frontend run typecheck",
-    "build": "npm run build:runtime && npm run build:studio && npm run build:plugin",
+    "build": "npm run build:runtime && npm run build:cli && npm run build:studio && npm run build:plugin",
+    "build:cli": "npm --workspace packages/site run build:cli",
     "build:plugin": "npm --workspace plugin run build",
     "build:studio": "npm --workspace studio/frontend run build",
     "build:desktop": "node scripts/package-desktop.mjs",
     "package:dmg": "node scripts/package-desktop.mjs --dmg",
     "build:server": "node scripts/build-server.mjs",
     "dev:plugin": "npm --workspace plugin run dev",
-    "dev:studio": "npm --workspace studio/frontend run dev"
+    "dev:studio": "npm --workspace studio/frontend run dev",
+    "dev:web": "node scripts/dev-studio.mjs web",
+    "dev:desktop": "node scripts/dev-studio.mjs desktop"
   }
 }

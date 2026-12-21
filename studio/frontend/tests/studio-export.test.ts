@@ -10,12 +10,14 @@ import { createSourcesOnlyBundle, packBundleBytes } from "@core/project-export";
 import { exportProject, exportSourcesPack } from "../src/loaders/exporter";
 import { importStudioFile } from "../src/loaders/importer";
 import {
+  clearMemoryStudioState,
   deleteProjectFromDb,
   deleteSourceFromDb,
   loadStudioSnapshot,
-  saveProjectToDb,
-  saveSourcesToDb
+  saveSourcesToDb,
+  saveWorkspaceProjectConfig
 } from "../src/storage/studio-db";
+import { createEmptyWorkspaceProject } from "../src/lib/workspace-project";
 
 function sampleConversation(id: string, title: string, imgPath: string): ConversationDocument {
   return {
@@ -118,13 +120,13 @@ describe("Studio 全局素材库 + 通用项目 v3 导入导出与持久化", ()
     expect(reimportedSources.sources).toHaveLength(2);
   });
 
-  it("双表持久化 (sources + projects) 支持独立读写与删除", async () => {
+  it("Workspace 持久化 (sources + projects) 支持独立读写与删除", async () => {
+    clearMemoryStudioState();
     const src = createSourceConversation(sampleConversation("c-db", "持久化素材", "assets/images/c-db.png"));
-    let project = createEmptyProject("持久化项目");
-    project = appendSectionsToProject(project, [src], { strategy: "assistant-per-page" }).project;
+    const project = createEmptyWorkspaceProject("持久化项目");
 
     await saveSourcesToDb([src]);
-    await saveProjectToDb(project);
+    await saveWorkspaceProjectConfig(project);
 
     const snap = await loadStudioSnapshot();
     expect(snap.sources.some((s) => s.id === "c-db")).toBe(true);

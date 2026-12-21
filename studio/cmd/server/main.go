@@ -23,10 +23,11 @@ func main() {
 	}
 
 	var (
-		host      = flag.String("host", cfg.Host, "listen host (127.0.0.1 for local, 0.0.0.0 for remote)")
-		port      = flag.Int("port", cfg.Port, "listen port (0 = auto-select in 18475-18479 for local mode)")
-		dataDir   = flag.String("data", cfg.DataDir, "data directory for SQLite DB and asset blobs")
-		mode      = flag.String("mode", string(cfg.Mode), "run mode: local or remote")
+		host         = flag.String("host", cfg.Host, "listen host (127.0.0.1 for local, 0.0.0.0 for remote)")
+		port         = flag.Int("port", cfg.Port, "listen port (0 = auto-select in 18475-18479 for local mode)")
+		dataDir      = flag.String("data", cfg.DataDir, "machine-local config directory (credentials.json, logs)")
+		workspaceDir = flag.String("workspace", cfg.WorkspaceDir, "Refolio Workspace Git directory (refolio.yaml, projects/, assets/, sources/)")
+		mode         = flag.String("mode", string(cfg.Mode), "run mode: local or remote")
 		staticDir = flag.String("static", "", "optional external directory containing studio frontend dist (defaults to embedded UI)")
 		token     = flag.String("token", "", "comma-separated static API bearer tokens (or REFOLIO_AUTH_TOKEN env)")
 		origins   = flag.String("allowed-origins", "", "comma-separated extra allowed CORS origins (or REFOLIO_ALLOWED_ORIGINS env)")
@@ -36,6 +37,9 @@ func main() {
 	cfg.Host = *host
 	cfg.Port = *port
 	cfg.DataDir = *dataDir
+	if strings.TrimSpace(*workspaceDir) != "" {
+		cfg.WorkspaceDir = *workspaceDir
+	}
 	if strings.EqualFold(*mode, "remote") {
 		cfg.Mode = config.ModeRemote
 	} else {
@@ -72,9 +76,9 @@ func main() {
 	}
 
 	if cfg.Mode == config.ModeRemote && len(cfg.StaticTokens) == 0 {
-		tokens, _ := srv.Store().ListTokens()
+		tokens := srv.Credentials().ListTokens()
 		if len(tokens) == 0 {
-			plain, rec, err := srv.Store().CreateToken("Bootstrap Admin Token", "full")
+			plain, rec, err := srv.Credentials().CreateToken("Bootstrap Admin Token", "full")
 			if err == nil {
 				log.Printf("================================================================")
 				log.Printf("Created initial remote API token (%s): %s", rec.ID, plain)
@@ -84,7 +88,7 @@ func main() {
 		}
 	}
 
-	log.Printf("Refolio Server v%s (%s) listening on %s (data: %s, webui: %v)", cfg.Version, cfg.Mode, srv.BaseURL(), cfg.DataDir, staticFS != nil)
+	log.Printf("Refolio Server v%s (%s) listening on %s (workspace: %s, data: %s, webui: %v)", cfg.Version, cfg.Mode, srv.BaseURL(), srv.Workspace().Root(), cfg.DataDir, staticFS != nil)
 
 	go func() {
 		if err := srv.Serve(); err != nil {

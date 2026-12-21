@@ -111,14 +111,14 @@ Go SQLite（`studio/internal/db/db.go`）在 `sources` 表增量迁移增加 `pr
 - **核心设计风格**：对标 Fumadocs / VitePress / Astro Starlight，并延续 Studio 的极简中性灰白 + 极夜暗黑 Token。
   - 提供两套纯 CSS 变量外观预设：`minimal`（默认现代文档风）与 `editorial`（数字花园/纸感专栏风），外加可配置主强调色（`accentColor`）。
   - **多项目门户首页**：顶部导航（Logo / 外链 / `Cmd+K` 搜索 / 亮暗主题切换）+ 轻量 Hero + 标签筛选 + 教程卡片网格（标题、简介、章节/页数、标签、更新时间）。
-  - **单项目自适应**：仅发布 1 个项目时，首页直接呈现该教程概览与完整章节目录，减少冗余跳转。
-  - **教程阅读页（三栏响应式）**：左侧固定目录树（含项目切换 + Section/Page 高亮）、中间正文区（面包屑 + 元信息 + 全块级正文 + 上下篇导航）、右侧页内大纲（自动提取 `H2/H3` + 滚动高亮），移动端自动切换抽屉导航。
+  - **项目目录**：左侧项目导航连接全部项目、项目主页、章节和文章。可以在 Studio 设置「开始阅读」的目标，未设置或目标未参与发布时打开第一篇已发布文章。
+  - **教程阅读页（三栏响应式）**：左侧沿用项目导航并标注当前篇，中间展示正文和上下篇，右侧大纲提取正文及互动组件文字版的语义标题。窄屏通过抽屉访问目录和大纲。
 
 ### 4.2 核心技术特性与功能分层
 - **P0（本阶段落地）**：
   1. **全块级高保真预渲染 HTML**：编译期直接产出完整语义 HTML（Markdown、语法高亮代码块+复制、KaTeX 行内/块级公式、表格、Callout、图片与画廊、SVG），保障 SEO 与首屏秒开。
   2. **DIL Islands 局部水合**：静态 HTML 为每个 `dil-widget` 块输出占位容器与内联 JSON 数据，加载 `site-runtime.js` 后仅局部挂载交互组件，零 CDN 且兼容离线打开。
-  3. **纯静态全站搜索（`Cmd/Ctrl+K`）**：基于编译生成的 `search-index.json` 实现前端毫秒级检索，使用原生 `<dialog>` 弹窗（含 Safari 轻触关闭降级）。
+  3. **纯静态全站搜索（`Cmd/Ctrl+K`）**。按篇名、小节、正文检索已发布内容。小节链接带标题锚点，离线 ZIP 和草稿预览通过 `assets/search-index.js` 加载相同的索引。
   4. **亮/暗色主题切换**：跟随系统并支持手动切换，`<head>` 内联极短无闪烁初始化脚本。
   5. **原生 `<dialog>` 图片灯箱**：点击图片/画廊高清放大浏览。
   6. **静态部署友好**：生成 `404.html`、`sitemap.xml`、`rss.xml`，支持 `basePath` 配置与相对路径导航，所有媒体按 SHA-256 去重输出到 `assets/media/`。
@@ -129,7 +129,7 @@ Go SQLite（`studio/internal/db/db.go`）在 `sources` 表增量迁移增加 `pr
 
 ```text
 site-dist/
-├─ index.html                    # 站点首页（多项目门户 / 单项目目录）
+├─ index.html                    # 站点项目门户
 ├─ 404.html                      # 静态托管 404 页
 ├─ sitemap.xml                   # SEO 站点地图
 ├─ rss.xml                       # RSS 订阅源
@@ -153,6 +153,7 @@ site-dist/
   - `slug?: string`
   - `publishStatus?: "draft" | "published"`
   - `tags?: string[]`
+  - `siteEntryPageId?: string`
 - 新增 `SiteConfig`（持久化在 SQLite `meta` 表 `site_config` 键中）：
   - `title`, `description`, `basePath`, `siteUrl`, `theme` (`"minimal" | "editorial"`), `accentColor`, `footerText`, `navLinks`, `showSourceAttribution`。
 
@@ -187,3 +188,55 @@ site-dist/
 2. **阶段一提交**：采集适配器解耦、多源数据模型泛化（`packages/core`、`plugin`、`studio/internal/db`）。
 3. **阶段二提交**：新增 `packages/site` 静态站编译器、读者端预渲染模板、DIL Islands 运行时与单元测试。
 4. **阶段三提交**：Studio 管理端站点发布控制台 + Go 后端原子发布 API 与双端路由托管 + 浏览器端到端验收。
+
+## 站点主题包
+
+在 Studio 的「站点与发布 → 站点设置 → 主题」新建或导入主题。选中自定义主题后，可导出 `.refolio-theme.json` 文件供其他站点复用。保存配置会记录选中的主题和已导入的主题，发布和导出 ZIP 会使用当前草稿的配置。
+
+主题包是一个版本化的 JSON 文件。下面的主题继承「现代文档」，修改浅色和深色背景、强调色、正文宽度和页边距。
+
+```json
+{
+  "version": 1,
+  "id": "field-notes",
+  "name": "实验笔记",
+  "preset": "minimal",
+  "tokens": {
+    "accentColor": "#3649a0",
+    "background": { "light": "#fbfcff", "dark": "#181a23" },
+    "fontFamily": "Georgia",
+    "contentWidth": 760,
+    "pageGutter": 42
+  },
+  "css": ".site-project-nav a:hover { text-decoration: underline; }"
+}
+```
+
+- `preset` 可选 `minimal` 或 `editorial`。`tokens` 和 `css` 可省略。
+- `tokens.text` 也支持浅色和深色配色。`fontFamily` 使用设备上已安装的字体，其他字体可通过自定义 CSS 内嵌。
+- `logo` 和 `cover` 由 Studio 从图片生成，格式为 `{ "mime": "image/png", "base64": "…" }`。图片支持 PNG、JPEG、WebP、GIF、AVIF，每张最多 300 KB，主题包最多 1 MB。
+- 自定义 CSS 加载在预设样式之后。主题图片随静态站点一起导出，站点链接、搜索索引和互动组件继续由编译器生成。
+
+### 页面模板
+
+在自定义主题下打开「页面模板」，选择站点首页、项目目录或阅读页，再从示例 HTML 开始修改。草稿预览从项目门户打开，通过站内链接浏览项目和正文。主题包可以用 `home`、`project` 和 `article` 定制对应页面，省略字段时采用内置模板。编译器统一生成项目与文章的链接、导航、大纲和搜索结果。主题负责这些内容的布局、字体、间距与配色。现代文档使用紧凑卡片，书册专栏使用纵向项目列表和舒展的正文行距。
+
+```json
+{
+  "version": 1,
+  "id": "catalog-first",
+  "name": "目录优先",
+  "preset": "minimal",
+  "templates": {
+    "home": "<main class=\"site-home-main catalog-first\">{{heading}}<section>{{content}}{{navigation}}</section></main>"
+  },
+  "css": ".catalog-first .site-hero { margin-bottom: 1.5rem; }"
+}
+```
+
+| 页面 | 占位符 |
+| --- | --- |
+| `home`、`project` | `{{heading}}` 为标题、封面与介绍。 `{{navigation}}` 为站点标签或章节索引。 `{{content}}` 为项目列表或课节列表。 |
+| `article` | `{{breadcrumbs}}`、`{{heading}}`、`{{content}}`、`{{attribution}}`、`{{pager}}` 放在 `<main>` 内。 `{{course}}` 和 `{{outline}}` 放在 `<main>` 外。 |
+
+保留一个 `<main>` 并使用每个占位符一次。模板支持常用的布局和文本标签，属性可用 `class` 和 `aria-label`。用主题的自定义 CSS 设置网格和响应式规则。占位符展开为 Refolio 生成的组件，移动端目录、搜索和互动正文随页面一并发布。

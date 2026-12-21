@@ -1,5 +1,5 @@
 import type { ConversationDocument, ExportFormat, Message } from "./contracts";
-import { DIL_RUNTIME_CSS } from "./dil-runtime";
+import { DIL_RUNTIME_CSS } from "./dil-styles";
 import { INTERACTIVE_HTML_RUNTIME_JS } from "./generated-html-runtime";
 import { sanitizeMarkup } from "./sanitize";
 import { EXPORT_PAGE_CSS } from "../runtime/ConversationPreview";

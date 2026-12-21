@@ -18,13 +18,15 @@ Run verification before completing changes:
 
 ## Shared UI Component Governance (`packages/ui` — shadcn + Base UI)
 
-- **Single Source of Truth:** Shared UI primitives for `plugin/` and `studio/frontend/` MUST be imported from `@ui/*` (`packages/ui/src/components/ui/`), backed by **Base UI** (`@base-ui/react`) and installed via the shadcn CLI (`npx shadcn@latest add <component>` from `packages/ui/`). Do NOT duplicate primitive UI components inside `plugin/src/components/` or `studio/frontend/src/components/`.
+- **Single Source of Truth:** Shared UI primitives for `plugin/` and `studio/frontend/` MUST be imported from `@refolio/ui/components/*` (`packages/ui/src/components/ui/`), backed by **Base UI** (`@base-ui/react`) and installed via the shadcn CLI (`npx shadcn@latest add <component>` from `packages/ui/`). Do NOT duplicate primitive UI components inside `plugin/src/components/` or `studio/frontend/src/components/`.
 - **Directory Protection (`packages/ui/src/components/ui/`):** Treat `packages/ui/src/components/ui/` as **CLI-managed / read-only by default**:
   - Do NOT add business logic, domain state, or ad-hoc hand-rolled rewrites inside `packages/ui/src/components/ui/`.
   - To add or upgrade primitives, use `npx shadcn@latest add ...` in `packages/ui/`.
-  - For visual theming, adjust CSS custom properties in `plugin/src/styles.css` or `studio/frontend/src/styles.css` (ensure `@source "../../packages/ui/src";` is declared for Tailwind v4).
-  - For app-specific composition (e.g., `ConfirmDialog`, `QuickInitModal`, `ExportModal`), build wrapper components under `studio/frontend/src/components/` or `plugin/src/components/` composing primitives from `@ui/*`.
+  - Both apps import `@refolio/ui/styles.css` for the shared Nova Neutral theme, dark variant, and Tailwind source scanning. Update shared tokens in `packages/ui/src/styles.css`, keeping dark values inside `@variant dark` so the tokens and `dark:` utilities follow the same color scheme. Keep app-specific styles in each app's stylesheet.
+  - For app-specific composition (e.g., `ConfirmDialog`, `QuickInitModal`, `ExportModal`), build wrapper components under `studio/frontend/src/components/` or `plugin/src/components/` composing primitives from `@refolio/ui/components/*`.
 - **Boundary with `packages/core`:** `packages/core` (the offline exported HTML & MDX runtime) MUST NOT import `@base-ui/react` or `packages/ui`. It must stay lightweight and zero-external-CDN, using native Web Platform primitives (`<dialog>`, `Element.setHTML()`, `<th scope="col">`, `file://` clipboard fallback, etc.).
+- Import shared document content from `@refolio/core/content` and the DIL renderer from `@refolio/core/dil`. Keep message roles, trimming, and document chrome in host adapters. Embedded renderers load `DIL_CONTENT_CSS` from `@refolio/core/dil/styles` and inherit the host's `color-scheme`. Standalone readers use `DIL_RUNTIME_CSS` to supply their own system default.
+- Studio and the Plugin sandbox opt into the shared `@refolio/ui/dil-controls` adapter through `DilControlsProvider`. Keep the provider out of Site and the standalone export runtimes so their DIL controls use the native fallback.
 
 ## Browser Support Policy
 
@@ -47,7 +49,7 @@ This repository targets **three distinct web runtimes**. Apply feature fallbacks
 ## Web Platform & UI Conventions
 
 - **Dialogs & Overlays:**
-  - In `studio/frontend/` and `plugin/`: use shared Base UI shadcn primitives (`Dialog`, `AlertDialog`, `Popover`, `Tabs`, `Progress`) from `@ui/*` (never `window.confirm` or hand-rolled `fixed inset-0` `<div>` backdrops).
+  - In `studio/frontend/` and `plugin/`: use shared Base UI shadcn primitives (`Dialog`, `AlertDialog`, `Popover`, `Tabs`, `Progress`) from `@refolio/ui/components/*` (never `window.confirm` or hand-rolled `fixed inset-0` `<div>` backdrops).
   - In `packages/core/` (offline HTML runtime): use native `<dialog>` + `showModal()` (never redundant `role="dialog"` or `aria-modal`), with `aria-labelledby`, `autofocus`, `overscroll-behavior: contain` on `dialog:modal` and `dialog::backdrop`, and `closedby="any"` (+ pointer bounds fallback for Safari).
 - **Dropdowns & Popovers:** Prefer `popover="auto"` over full-screen invisible backdrop `<div>`s; gate CSS Anchor Positioning (`position-area`, `inset: auto`) inside `@supports (position-area: block-end)`.
 - **IME-Safe Keyboard Handling:** Wrap single-line submit inputs in `<form onSubmit>` when possible. Any custom `keydown` handler checking `event.key === "Enter"` on text inputs/textareas MUST guard with `if (event.nativeEvent.isComposing || event.keyCode === 229) return;`.

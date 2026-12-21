@@ -34,6 +34,7 @@ type VNode = {
   tag: string;
   props: Record<string, unknown>;
   children: VChild[];
+  rawChildren?: unknown[];
 };
 
 type VChild = VNode | string | number | boolean | null | undefined;
@@ -88,12 +89,358 @@ function toRelativeAssetUrl(src: string, assetPrefix = "./"): string {
   return trimmed;
 }
 
-function splitTopLevelFragment(code: string): { preamble: string; expressions: string[] } | null {
-  const split = splitDilTopLevelFragment(code);
-  return split ? { preamble: split.preamble, expressions: split.expressions } : null;
+function splitSingleBlockBodyReturn(code: string): { preamble: string; expressions: string[] } | null {
+  const bodyMatch = /DIL\.render\(__dil\.jsxs?\(\(\)\s*=>\s*\{/.exec(code);
+  if (!bodyMatch) return null;
+
+  const bodyStart = bodyMatch.index + bodyMatch[0].length;
+  let paren = 0;
+  let brace = 0;
+  let bracket = 0;
+  let inStr: string | null = null;
+  let inLineComment = false;
+  let inBlockComment = false;
+  let esc = false;
+
+  const isIdentChar = (ch: string | undefined) => Boolean(ch && /[A-Za-z0-9_$]/.test(ch));
+
+  for (let i = bodyStart; i < code.length; i += 1) {
+    const ch = code[i]!;
+    const next = code[i + 1];
+    if (inLineComment) {
+      if (ch === "\n") inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === "*" && next === "/") { inBlockComment = false; i += 1; }
+      continue;
+    }
+    if (inStr) {
+      if (esc) { esc = false; continue; }
+      if (ch === "\\") { esc = true; continue; }
+      if (ch === inStr) { inStr = null; continue; }
+      continue;
+    }
+    if (ch === "/" && next === "/") { inLineComment = true; i += 1; continue; }
+    if (ch === "/" && next === "*") { inBlockComment = true; i += 1; continue; }
+    if (ch === "\"" || ch === "'" || ch === "`") { inStr = ch; continue; }
+
+    if (brace === 0 && paren === 0 && bracket === 0) {
+      if (ch === "}") return null;
+      if (
+        code.startsWith("return", i)
+        && !isIdentChar(code[i - 1])
+        && !isIdentChar(code[i + 6])
+      ) {
+        const retIdx = i;
+        let exprStart = i + 6;
+        while (exprStart < code.length && /\s/.test(code[exprStart]!)) exprStart += 1;
+
+        let eParen = 0;
+        let eBrace = 0;
+        let eBracket = 0;
+        let eStr: string | null = null;
+        let eLineComment = false;
+        let eBlockComment = false;
+        let eEsc = false;
+        let j = exprStart;
+        for (; j < code.length; j += 1) {
+          const c = code[j]!;
+          const n = code[j + 1];
+          if (eLineComment) {
+            if (c === "\n") eLineComment = false;
+            continue;
+          }
+          if (eBlockComment) {
+            if (c === "*" && n === "/") { eBlockComment = false; j += 1; }
+            continue;
+          }
+          if (eStr) {
+            if (eEsc) { eEsc = false; continue; }
+            if (c === "\\") { eEsc = true; continue; }
+            if (c === eStr) { eStr = null; continue; }
+            continue;
+          }
+          if (c === "/" && n === "/") { eLineComment = true; j += 1; continue; }
+          if (c === "/" && n === "*") { eBlockComment = true; j += 1; continue; }
+          if (c === "\"" || c === "'" || c === "`") { eStr = c; continue; }
+          if (eParen === 0 && eBrace === 0 && eBracket === 0 && (c === ";" || c === "}")) {
+            break;
+          }
+          if (c === "(") eParen += 1;
+          else if (c === ")") eParen -= 1;
+          else if (c === "{") eBrace += 1;
+          else if (c === "}") eBrace -= 1;
+          else if (c === "[") eBracket += 1;
+          else if (c === "]") eBracket -= 1;
+        }
+        const expr = code.slice(exprStart, j).trim();
+        if (!expr) return null;
+        return { preamble: code.slice(bodyStart, retIdx), expressions: [expr] };
+      }
+    }
+
+    if (ch === "(") paren += 1;
+    else if (ch === ")") paren -= 1;
+    else if (ch === "{") brace += 1;
+    else if (ch === "}") brace -= 1;
+    else if (ch === "[") bracket += 1;
+    else if (ch === "]") bracket -= 1;
+  }
+
+  return null;
 }
 
-function evaluateDilToVNodes(interactive: InteractiveData): VChild[] | null {
+function splitTopLevelFragment(code: string): { preamble: string; expressions: string[] } | null {
+  const split = splitDilTopLevelFragment(code);
+  if (split) return { preamble: split.preamble, expressions: split.expressions };
+  return splitSingleBlockBodyReturn(code);
+}
+
+function stripCodeStringsAndComments(code: string): string {
+  const out: string[] = [];
+  let inStr: "\"" | "'" | null = null;
+  let inLineComment = false;
+  let inBlockComment = false;
+  let esc = false;
+  // Stack of brace depths for active template literal `${ ... }` interpolations; -1 means scanning template text.
+  const templateBraceDepths: number[] = [];
+
+  for (let i = 0; i < code.length; i += 1) {
+    const ch = code[i]!;
+    const next = code[i + 1];
+
+    if (inLineComment) {
+      if (ch === "\n") { inLineComment = false; out.push("\n"); }
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === "*" && next === "/") { inBlockComment = false; i += 1; out.push(" "); }
+      continue;
+    }
+    if (inStr) {
+      if (esc) { esc = false; continue; }
+      if (ch === "\\") { esc = true; continue; }
+      if (ch === inStr) { inStr = null; out.push(" "); }
+      continue;
+    }
+
+    const inTemplateText = templateBraceDepths.length > 0 && templateBraceDepths[templateBraceDepths.length - 1] === -1;
+    if (inTemplateText) {
+      if (esc) { esc = false; continue; }
+      if (ch === "\\") { esc = true; continue; }
+      if (ch === "`") {
+        templateBraceDepths.pop();
+        out.push(" ");
+        continue;
+      }
+      if (ch === "$" && next === "{") {
+        templateBraceDepths[templateBraceDepths.length - 1] = 0;
+        out.push(" ");
+        i += 1;
+        continue;
+      }
+      continue;
+    }
+
+    if (ch === "/" && next === "/") { inLineComment = true; i += 1; out.push(" "); continue; }
+    if (ch === "/" && next === "*") { inBlockComment = true; i += 1; out.push(" "); continue; }
+    if (ch === "\"" || ch === "'") { inStr = ch; out.push(" "); continue; }
+    if (ch === "`") { templateBraceDepths.push(-1); out.push(" "); continue; }
+
+    if (templateBraceDepths.length > 0) {
+      const top = templateBraceDepths[templateBraceDepths.length - 1]!;
+      if (ch === "{") {
+        templateBraceDepths[templateBraceDepths.length - 1] = top + 1;
+      } else if (ch === "}") {
+        if (top === 0) {
+          templateBraceDepths[templateBraceDepths.length - 1] = -1;
+          out.push(" ");
+          continue;
+        }
+        templateBraceDepths[templateBraceDepths.length - 1] = top - 1;
+      }
+    }
+
+    out.push(ch);
+  }
+
+  return out.join("");
+}
+
+function extractReferencedIdentifiers(code: string): Set<string> {
+  const stripped = stripCodeStringsAndComments(code);
+  const refs = new Set<string>();
+  const re = /[A-Za-z_$][A-Za-z0-9_$]*/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(stripped)) !== null) {
+    let prev = match.index - 1;
+    while (prev >= 0 && /\s/.test(stripped[prev]!)) prev -= 1;
+    if (prev >= 0 && stripped[prev] === ".") continue;
+    refs.add(match[0]);
+  }
+  return refs;
+}
+
+function splitTopLevelStatements(code: string): string[] {
+  const stmts: string[] = [];
+  let paren = 0;
+  let brace = 0;
+  let bracket = 0;
+  let inStr: string | null = null;
+  let esc = false;
+  let start = 0;
+
+  for (let i = 0; i < code.length; i += 1) {
+    const ch = code[i]!;
+    if (inStr) {
+      if (esc) { esc = false; continue; }
+      if (ch === "\\") { esc = true; continue; }
+      if (ch === inStr) { inStr = null; }
+      continue;
+    }
+    if (ch === "\"" || ch === "'" || ch === "`") { inStr = ch; continue; }
+    if (ch === "(") paren += 1;
+    else if (ch === ")") paren -= 1;
+    else if (ch === "{") brace += 1;
+    else if (ch === "}") brace -= 1;
+    else if (ch === "[") bracket += 1;
+    else if (ch === "]") bracket -= 1;
+    else if ((ch === ";" || ch === "\n") && paren === 0 && brace === 0 && bracket === 0) {
+      const stmt = code.slice(start, i).trim();
+      if (stmt) stmts.push(stmt);
+      start = i + 1;
+    }
+  }
+  const tail = code.slice(start).trim();
+  if (tail) stmts.push(tail);
+  return stmts;
+}
+
+const MAX_STATE_COUPLED_GAP = 8;
+
+function buildStateCoupledSpans(preamble: string, expressions: string[]): Map<number, number> {
+  const spans = new Map<number, number>();
+  if (expressions.length < 2 || !preamble.trim()) return spans;
+
+  const varToGroups = new Map<string, Set<string>>();
+  const addGroup = (name: string, group: string) => {
+    let set = varToGroups.get(name);
+    if (!set) {
+      set = new Set<string>();
+      varToGroups.set(name, set);
+    }
+    set.add(group);
+  };
+
+  const useStateRe = /(?:const|let|var)\s+\[\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:,\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*)?\]\s*=\s*DIL\.useState\b/g;
+  let stateMatch: RegExpExecArray | null;
+  while ((stateMatch = useStateRe.exec(preamble)) !== null) {
+    const stateVar = stateMatch[1]!;
+    const setterVar = stateMatch[2];
+    addGroup(stateVar, stateVar);
+    if (setterVar) addGroup(setterVar, stateVar);
+  }
+  if (varToGroups.size === 0) return spans;
+
+  const derivedDecls: Array<{ name: string; refs: Set<string> }> = [];
+  for (const stmt of splitTopLevelStatements(preamble)) {
+    const decl = /^(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*([\s\S]+)$/.exec(stmt);
+    if (!decl) continue;
+    const name = decl[1]!;
+    if (name.startsWith("__dil")) continue;
+    derivedDecls.push({ name, refs: extractReferencedIdentifiers(decl[2]!) });
+  }
+
+  for (let pass = 0; pass < derivedDecls.length; pass += 1) {
+    let changed = false;
+    for (const decl of derivedDecls) {
+      for (const ref of decl.refs) {
+        const refGroups = varToGroups.get(ref);
+        if (!refGroups) continue;
+        let target = varToGroups.get(decl.name);
+        if (!target) {
+          target = new Set<string>();
+          varToGroups.set(decl.name, target);
+        }
+        for (const g of refGroups) {
+          if (!target.has(g)) {
+            target.add(g);
+            changed = true;
+          }
+        }
+      }
+    }
+    if (!changed) break;
+  }
+
+  const groupToIndices = new Map<string, number[]>();
+  expressions.forEach((expr, idx) => {
+    const refs = extractReferencedIdentifiers(expr);
+    const exprGroups = new Set<string>();
+    for (const ref of refs) {
+      const groups = varToGroups.get(ref);
+      if (!groups) continue;
+      for (const g of groups) exprGroups.add(g);
+    }
+    for (const g of exprGroups) {
+      const list = groupToIndices.get(g);
+      if (list) list.push(idx);
+      else groupToIndices.set(g, [idx]);
+    }
+  });
+
+  const rawIntervals: Array<[number, number]> = [];
+  for (const indices of groupToIndices.values()) {
+    if (indices.length < 2) continue;
+    let runStart = indices[0]!;
+    let runEnd = indices[0]!;
+    for (let k = 1; k < indices.length; k += 1) {
+      const cur = indices[k]!;
+      if (cur - runEnd <= MAX_STATE_COUPLED_GAP) {
+        runEnd = cur;
+      } else {
+        if (runEnd > runStart) rawIntervals.push([runStart, runEnd]);
+        runStart = cur;
+        runEnd = cur;
+      }
+    }
+    if (runEnd > runStart) rawIntervals.push([runStart, runEnd]);
+  }
+
+  if (rawIntervals.length === 0) return spans;
+  rawIntervals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+
+  let [curStart, curEnd] = rawIntervals[0]!;
+  for (let k = 1; k < rawIntervals.length; k += 1) {
+    const [nextStart, nextEnd] = rawIntervals[k]!;
+    if (nextStart <= curEnd) {
+      if (nextEnd > curEnd) curEnd = nextEnd;
+    } else {
+      spans.set(curStart, curEnd);
+      curStart = nextStart;
+      curEnd = nextEnd;
+    }
+  }
+  spans.set(curStart, curEnd);
+  return spans;
+}
+
+function normalizeTopLevelSlot(slot: unknown): VChild {
+  if (Array.isArray(slot)) {
+    return {
+      tag: "__fragment__",
+      props: {},
+      children: flattenChildren(slot)
+    };
+  }
+  if (slot === null || slot === undefined || typeof slot === "boolean") {
+    return null;
+  }
+  return slot as VChild;
+}
+
+function evaluateDilToVNodes(interactive: InteractiveData, preserveTopLevelSlots = false): VChild[] | null {
   if (!interactive.code) return null;
   const constants = interactive.constants || {};
   const appData = interactive.appData || {};
@@ -139,10 +486,12 @@ function evaluateDilToVNodes(interactive: InteractiveData): VChild[] | null {
       }
       return { tag: "__factory__", props: { ...(props || {}), __factory: type }, children: flattenChildren(children) };
     }
+    const tag = typeof type === "string" ? type : "__fragment__";
     return {
-      tag: typeof type === "string" ? type : "__fragment__",
+      tag,
       props: props || {},
-      children: flattenChildren(children)
+      children: flattenChildren(children),
+      ...(tag === "__fragment__" ? { rawChildren: children } : {})
     };
   };
 
@@ -177,7 +526,13 @@ function evaluateDilToVNodes(interactive: InteractiveData): VChild[] | null {
 
   const tree = (rootFactory as () => unknown)();
   if (isVNode(tree) && tree.tag === "__fragment__") {
+    if (preserveTopLevelSlots && Array.isArray(tree.rawChildren)) {
+      return tree.rawChildren.map(normalizeTopLevelSlot);
+    }
     return tree.children;
+  }
+  if (preserveTopLevelSlots) {
+    return [normalizeTopLevelSlot(tree)];
   }
   return tree != null ? [tree as VChild] : [];
 }
@@ -204,6 +559,12 @@ function hasVisualBoxStyle(props: Record<string, unknown>): boolean {
     || props.clip
     || props.radius === "full"
   );
+}
+
+function hasVisualBoxDescendant(node: VChild): boolean {
+  if (!isVNode(node)) return false;
+  if (node.tag === "box" && hasVisualBoxStyle(node.props)) return true;
+  return node.children.some(hasVisualBoxDescendant);
 }
 
 function hasVisualLayout(root: VNode): boolean {
@@ -367,7 +728,8 @@ function renderClientDefinedWidgetMarkdown(
   if (typeof widget.content === "string") {
     return formatFencedCodeBlock(widget.content, widget.language);
   }
-  return widget.matchedText?.trim() || "";
+  const fallback = widget.matchedText?.trim() || "";
+  return fallback ? formatFencedCodeBlock(fallback, widget.language) : "";
 }
 
 function renderInlineMarkdown(
@@ -707,8 +1069,46 @@ function pruneConstantsForExpression(
   return subset;
 }
 
-function buildWidgetCode(preamble: string, expr: string): string {
-  return `function __dilSafe(evaluate,failureValue){try{return evaluate()}catch{return failureValue}}\n\nDIL.render(__dil.jsx(()=>{${preamble}\nreturn (${expr});}));`;
+function buildWidgetCode(preamble: string, exprs: string | string[]): string {
+  const list = Array.isArray(exprs) ? exprs : [exprs];
+  const retExpr = list.length === 1
+    ? `(${list[0]!})`
+    : `__dil.jsx(__dil.Fragment,null,${list.join(",")})`;
+  return `function __dilSafe(evaluate,failureValue){try{return evaluate()}catch{return failureValue}}\n\nDIL.render(__dil.jsx(()=>{${preamble}\nreturn ${retExpr};}));`;
+}
+
+function pruneClientDefinedWidgets(
+  widgetCode: string,
+  widgetConstants: Record<string, unknown>,
+  clientDefinedWidgets?: Record<string, ClientDefinedWidgetData>
+): Record<string, ClientDefinedWidgetData> | undefined {
+  if (!clientDefinedWidgets) return undefined;
+  const constStrings = Object.values(widgetConstants).filter((v): v is string => typeof v === "string");
+  const subset: Record<string, ClientDefinedWidgetData> = {};
+  let hasAny = false;
+  for (const [id, widget] of Object.entries(clientDefinedWidgets)) {
+    if (widgetCode.includes(id) || constStrings.some((str) => str.includes(id))) {
+      subset[id] = widget;
+      hasAny = true;
+    }
+  }
+  return hasAny ? subset : undefined;
+}
+
+function extractWidgetTitle(nodes: VChild[], fallback: string): string {
+  for (const node of nodes) {
+    const titleNode = findFirstNode(node, (n) => n.tag === "title");
+    const title = titleNode ? plainTextOf(titleNode).trim() : "";
+    if (title) return title;
+  }
+  for (const node of nodes) {
+    const buttonNode = findFirstNode(node, (n) => n.tag === "button");
+    const label = buttonNode
+      ? String(buttonNode.props.label || plainTextOf(buttonNode) || "").trim()
+      : "";
+    if (label) return label;
+  }
+  return fallback;
 }
 
 function normalizeInteractiveImageUrls(
@@ -755,12 +1155,13 @@ export function splitDilToIdiomaticMdx(
 
   let vnodes: VChild[] | null = null;
   try {
-    vnodes = evaluateDilToVNodes(interactive);
+    vnodes = evaluateDilToVNodes(interactive, true);
   } catch {
     return null;
   }
   if (!vnodes || vnodes.length !== split.expressions.length) return null;
 
+  const coupledSpans = buildStateCoupledSpans(split.preamble, split.expressions);
   const safePrefix = messageId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 16);
   const usedComponents = new Set<string>();
   const svgAssets: ExtractedSvgAsset[] = [];
@@ -768,9 +1169,83 @@ export function splitDilToIdiomaticMdx(
   const chunks: string[] = [];
 
   for (let i = 0; i < vnodes.length; i += 1) {
+    const spanEnd = coupledSpans.get(i);
+    if (spanEnd !== undefined && spanEnd > i) {
+      const groupNodes = vnodes.slice(i, spanEnd + 1);
+      const groupExprs = split.expressions.slice(i, spanEnd + 1);
+      if (target === "markdown") {
+        const virtualGroup: VNode = {
+          tag: "__fragment__",
+          props: {},
+          children: groupNodes.filter((n): n is VNode => isVNode(n))
+        };
+        if (virtualGroup.children.length > 0) {
+          chunks.push(renderInteractiveCardAsObsidianCallout(virtualGroup, interactive.appData, svgAssets, safePrefix, extractSvgFiles, interactive.clientDefinedWidgets));
+        }
+      } else {
+        const localNum = widgetAssets.length + 1;
+        const globalNum = widgetStartIndex + widgetAssets.length;
+        const widgetId = `${safePrefix}-widget-${localNum}`;
+        const widgetPath = `assets/widgets/${widgetId}.js`;
+        const varName = `widget${globalNum}`;
+        const title = extractWidgetTitle(groupNodes, `交互组件 ${localNum}`);
+        const widgetCode = buildWidgetCode(split.preamble, groupExprs);
+        const widgetConstants = pruneConstantsForExpression(split.preamble, groupExprs.join("\n"), interactive.constants);
+        const normalizedAppData = normalizeInteractiveImageUrls(
+          pruneUnreferencedAppData(interactive.appData, widgetCode, widgetConstants),
+          assetPrefix
+        );
+        const widgetClientWidgets = pruneClientDefinedWidgets(widgetCode, widgetConstants, interactive.clientDefinedWidgets);
+        const widgetData: InteractiveData = {
+          kind: "dil",
+          code: widgetCode,
+          constants: widgetConstants,
+          ...(interactive.requiredComponents?.length ? { requiredComponents: interactive.requiredComponents } : {}),
+          ...(normalizedAppData ? { appData: normalizedAppData } : {}),
+          ...(widgetClientWidgets ? { clientDefinedWidgets: widgetClientWidgets } : {})
+        };
+        widgetAssets.push({ id: widgetId, varName, title, path: widgetPath, data: widgetData });
+        usedComponents.add("InteractiveWidget");
+        chunks.push(`<InteractiveWidget id={${JSON.stringify(widgetId)}} title={${JSON.stringify(title)}} data={${varName}} />`);
+      }
+      i = spanEnd;
+      continue;
+    }
+
     const node = vnodes[i];
     const expr = split.expressions[i];
     if (!node || !expr) continue;
+
+    if (isVNode(node) && node.tag === "__chatgptClientDefinedWidget" && target === "mdx") {
+      const invocationId = typeof node.props.invocationId === "string" ? node.props.invocationId : "";
+      const widget = invocationId ? interactive.clientDefinedWidgets?.[invocationId] : undefined;
+      if (widget && typeof widget.content !== "string") {
+        const localNum = widgetAssets.length + 1;
+        const globalNum = widgetStartIndex + widgetAssets.length;
+        const widgetId = `${safePrefix}-widget-${localNum}`;
+        const widgetPath = `assets/widgets/${widgetId}.js`;
+        const varName = `widget${globalNum}`;
+        const title = widget.category === "visualization" ? `可视化图表 ${localNum}` : `交互组件 ${localNum}`;
+        const widgetCode = buildWidgetCode(split.preamble, expr);
+        const widgetConstants = pruneConstantsForExpression(split.preamble, expr, interactive.constants);
+        const normalizedAppData = normalizeInteractiveImageUrls(
+          pruneUnreferencedAppData(interactive.appData, widgetCode, widgetConstants),
+          assetPrefix
+        );
+        const widgetData: InteractiveData = {
+          kind: "dil",
+          code: widgetCode,
+          constants: widgetConstants,
+          ...(interactive.requiredComponents?.length ? { requiredComponents: interactive.requiredComponents } : {}),
+          ...(normalizedAppData ? { appData: normalizedAppData } : {}),
+          clientDefinedWidgets: { [invocationId]: widget }
+        };
+        widgetAssets.push({ id: widgetId, varName, title, path: widgetPath, data: widgetData });
+        usedComponents.add("InteractiveWidget");
+        chunks.push(`<InteractiveWidget id={${JSON.stringify(widgetId)}} title={${JSON.stringify(title)}} data={${varName}} />`);
+        continue;
+      }
+    }
 
     if (isVNode(node) && node.tag === "grid" && !hasInteractiveDescendant(node)) {
       const gridMd = tryRenderImageGrid(node, interactive.appData, usedComponents, target);
@@ -783,7 +1258,8 @@ export function splitDilToIdiomaticMdx(
     const isInteractive = hasInteractiveDescendant(node);
     const isContainer = isVNode(node) && (node.tag === "card" || node.tag === "box" || node.tag === "grid");
     const svgCount = countNodes(node, (n) => n.tag === "svg");
-    const isVisualContainer = isContainer && (node.tag === "grid" || hasVisualLayout(node));
+    const isVisualContainer = (isContainer && (node.tag === "grid" || hasVisualLayout(node)))
+      || (isVNode(node) && node.tag === "row" && hasVisualBoxDescendant(node));
 
     if (isInteractive || isVisualContainer) {
       if (target === "markdown") {
@@ -798,16 +1274,21 @@ export function splitDilToIdiomaticMdx(
       const widgetId = `${safePrefix}-widget-${localNum}`;
       const widgetPath = `assets/widgets/${widgetId}.js`;
       const varName = `widget${globalNum}`;
-      const titleNode = findFirstNode(node, (n) => n.tag === "title");
-      const title = titleNode ? plainTextOf(titleNode).trim() : (isInteractive ? `交互组件 ${localNum}` : `可视化图表 ${localNum}`);
-      const normalizedAppData = normalizeInteractiveImageUrls(interactive.appData, assetPrefix);
+      const title = extractWidgetTitle([node], isInteractive ? `交互组件 ${localNum}` : `可视化图表 ${localNum}`);
+      const widgetCode = buildWidgetCode(split.preamble, expr);
+      const widgetConstants = pruneConstantsForExpression(split.preamble, expr, interactive.constants);
+      const normalizedAppData = normalizeInteractiveImageUrls(
+        pruneUnreferencedAppData(interactive.appData, widgetCode, widgetConstants),
+        assetPrefix
+      );
+      const widgetClientWidgets = pruneClientDefinedWidgets(widgetCode, widgetConstants, interactive.clientDefinedWidgets);
       const widgetData: InteractiveData = {
         kind: "dil",
-        code: buildWidgetCode(split.preamble, expr),
-        constants: pruneConstantsForExpression(split.preamble, expr, interactive.constants),
+        code: widgetCode,
+        constants: widgetConstants,
         ...(interactive.requiredComponents?.length ? { requiredComponents: interactive.requiredComponents } : {}),
         ...(normalizedAppData ? { appData: normalizedAppData } : {}),
-        ...(interactive.clientDefinedWidgets ? { clientDefinedWidgets: interactive.clientDefinedWidgets } : {})
+        ...(widgetClientWidgets ? { clientDefinedWidgets: widgetClientWidgets } : {})
       };
       widgetAssets.push({ id: widgetId, varName, title, path: widgetPath, data: widgetData });
       usedComponents.add("InteractiveWidget");
@@ -942,21 +1423,52 @@ export function decomposeDilToAtomicBlocks(
 
   let vnodes: VChild[] | null = null;
   try {
-    vnodes = evaluateDilToVNodes(interactive);
+    vnodes = evaluateDilToVNodes(interactive, true);
   } catch {
     return null;
   }
   if (!vnodes || vnodes.length !== split.expressions.length) return null;
 
+  const coupledSpans = buildStateCoupledSpans(split.preamble, split.expressions);
   const segments: DecomposedDilSegment[] = [];
   let widgetCounter = 0;
 
   for (let i = 0; i < vnodes.length; i += 1) {
+    const spanEnd = coupledSpans.get(i);
+    if (spanEnd !== undefined && spanEnd > i) {
+      const groupNodes = vnodes.slice(i, spanEnd + 1);
+      const groupExprs = split.expressions.slice(i, spanEnd + 1);
+      widgetCounter += 1;
+      const title = extractWidgetTitle(groupNodes, `交互组件 ${widgetCounter}`);
+      const widgetCode = buildWidgetCode(split.preamble, groupExprs);
+      const widgetConstants = pruneConstantsForExpression(split.preamble, groupExprs.join("\n"), interactive.constants);
+      const widgetAppData = pruneUnreferencedAppData(interactive.appData, widgetCode, widgetConstants);
+      const widgetClientWidgets = pruneClientDefinedWidgets(widgetCode, widgetConstants, interactive.clientDefinedWidgets);
+      const widgetInteractive: InteractiveData = {
+        kind: "dil",
+        code: widgetCode,
+        constants: widgetConstants,
+        ...(interactive.requiredComponents?.length ? { requiredComponents: [...interactive.requiredComponents] } : {}),
+        ...(widgetAppData ? { appData: widgetAppData } : {}),
+        ...(widgetClientWidgets ? { clientDefinedWidgets: widgetClientWidgets } : {})
+      };
+      segments.push({
+        segmentIndex: i,
+        payload: {
+          kind: "dil-widget",
+          title,
+          interactive: widgetInteractive
+        }
+      });
+      i = spanEnd;
+      continue;
+    }
+
     const node = vnodes[i];
     const expr = split.expressions[i];
     if (!node || !expr) continue;
 
-    // 1. Direct code block or ChatGPT client-defined code widget
+    // 1. Direct code block or ChatGPT client-defined widget
     if (isVNode(node) && node.tag === "code-block") {
       const code = plainTextOf(node);
       const language = typeof node.props.language === "string" ? node.props.language : undefined;
@@ -978,6 +1490,29 @@ export function decomposeDilToAtomicBlocks(
             kind: "code",
             code: widget.content,
             ...(widget.language ? { language: widget.language } : {})
+          }
+        });
+        continue;
+      }
+      if (widget) {
+        widgetCounter += 1;
+        const widgetCode = buildWidgetCode(split.preamble, expr);
+        const widgetConstants = pruneConstantsForExpression(split.preamble, expr, interactive.constants);
+        const widgetAppData = pruneUnreferencedAppData(interactive.appData, widgetCode, widgetConstants);
+        const widgetInteractive: InteractiveData = {
+          kind: "dil",
+          code: widgetCode,
+          constants: widgetConstants,
+          ...(interactive.requiredComponents?.length ? { requiredComponents: [...interactive.requiredComponents] } : {}),
+          ...(widgetAppData ? { appData: widgetAppData } : {}),
+          clientDefinedWidgets: { [invocationId]: widget }
+        };
+        segments.push({
+          segmentIndex: i,
+          payload: {
+            kind: "dil-widget",
+            title: widget.category === "visualization" ? `可视化图表 ${widgetCounter}` : `交互组件 ${widgetCounter}`,
+            interactive: widgetInteractive
           }
         });
         continue;
@@ -1088,25 +1623,24 @@ export function decomposeDilToAtomicBlocks(
     const isInteractive = hasInteractiveDescendant(node);
     const isContainer = isVNode(node) && (node.tag === "card" || node.tag === "box" || node.tag === "grid");
     const svgCount = countNodes(node, (n) => n.tag === "svg");
-    const isVisualContainer = isContainer && (node.tag === "grid" || hasVisualLayout(node));
+    const isVisualContainer = (isContainer && (node.tag === "grid" || hasVisualLayout(node)))
+      || (isVNode(node) && node.tag === "row" && hasVisualBoxDescendant(node));
 
     // 6. Interactive or complex visual DIL card -> self-contained dil-widget block (intact)
     if (isInteractive || isVisualContainer) {
       widgetCounter += 1;
-      const titleNode = findFirstNode(node, (n) => n.tag === "title");
-      const title = titleNode
-        ? plainTextOf(titleNode).trim()
-        : (isInteractive ? `交互组件 ${widgetCounter}` : `可视化卡片 ${widgetCounter}`);
+      const title = extractWidgetTitle([node], isInteractive ? `交互组件 ${widgetCounter}` : `可视化卡片 ${widgetCounter}`);
       const widgetCode = buildWidgetCode(split.preamble, expr);
       const widgetConstants = pruneConstantsForExpression(split.preamble, expr, interactive.constants);
       const widgetAppData = pruneUnreferencedAppData(interactive.appData, widgetCode, widgetConstants);
+      const widgetClientWidgets = pruneClientDefinedWidgets(widgetCode, widgetConstants, interactive.clientDefinedWidgets);
       const widgetInteractive: InteractiveData = {
         kind: "dil",
         code: widgetCode,
         constants: widgetConstants,
         ...(interactive.requiredComponents?.length ? { requiredComponents: [...interactive.requiredComponents] } : {}),
         ...(widgetAppData ? { appData: widgetAppData } : {}),
-        ...(interactive.clientDefinedWidgets ? { clientDefinedWidgets: interactive.clientDefinedWidgets } : {})
+        ...(widgetClientWidgets ? { clientDefinedWidgets: widgetClientWidgets } : {})
       };
       segments.push({
         segmentIndex: i,

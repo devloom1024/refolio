@@ -41,6 +41,10 @@ export type InteractiveData = {
   fallbackMarkdown?: string;
 };
 
+export type ContentBlock =
+  | Block
+  | { type: "dil"; interactive: InteractiveData; fallbackMarkdown?: string };
+
 export type Message = {
   id: string;
   role: MessageRole;
@@ -294,21 +298,57 @@ export type SourceSortOrder = "selection" | "natural-title" | "created-time";
 
 export type ProjectPublishStatus = "draft" | "published";
 
+export type ProjectLogo = {
+  assetHash: string;
+  mime: "image/png" | "image/jpeg" | "image/webp";
+  dataUrl?: string;
+};
+
 export type StudioProject = {
   schemaVersion: 3;
   id: string;
   title: string;
   description?: string;
+  logo?: ProjectLogo;
   slug?: string;
   publishStatus?: ProjectPublishStatus;
+  siteEntryPageId?: string;
   tags?: string[];
   createdAt: string;
   updatedAt: string;
   sections: ProjectSection[];
+  assets?: ExportAsset[];
   exportSettings?: ExportSettings;
 };
 
 export type SiteThemePreset = "minimal" | "editorial";
+
+export type SiteThemeImage = {
+  mime: "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "image/avif";
+  base64: string;
+};
+
+export type SiteTemplatePage = "home" | "project" | "article";
+export type SitePageTemplates = Partial<Record<SiteTemplatePage, string>>;
+
+export type SiteThemePack = {
+  version: 1;
+  id: string;
+  name: string;
+  preset: SiteThemePreset;
+  tokens?: {
+    accentColor?: string;
+    background?: { light: string; dark: string };
+    text?: { light: string; dark: string };
+    fontFamily?: string;
+    contentWidth?: number;
+    pageGutter?: number;
+  };
+  css?: string;
+  templates?: SitePageTemplates;
+  logo?: SiteThemeImage;
+  cover?: SiteThemeImage;
+};
 
 export type SiteNavLink = {
   label: string;
@@ -321,6 +361,9 @@ export type SiteConfig = {
   basePath: string;
   siteUrl?: string;
   theme: SiteThemePreset;
+  themeId?: string;
+  customThemes?: SiteThemePack[];
+  projectSelectionConfigured?: boolean;
   accentColor?: string;
   footerText?: string;
   navLinks?: SiteNavLink[];

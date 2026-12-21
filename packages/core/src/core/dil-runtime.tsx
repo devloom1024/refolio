@@ -2,8 +2,10 @@ import React, { Component, createContext, useContext, useEffect, useId, useMemo,
 import type { CSSProperties, ReactElement, ReactNode } from "react";
 import { highlightCode } from "./code-highlight";
 import type { ClientDefinedWidgetData, InteractiveData } from "./contracts";
-import { KATEX_INLINE_CSS } from "./generated-katex-css";
+import { DilControl, type DilControlProps, type DilOption } from "./dil-controls";
 import { MathFormula } from "./math";
+
+export { DilControlsProvider, type DilControls, type DilControlProps } from "./dil-controls";
 
 const SvgContext = createContext(false);
 type TopLevelItemWrapper = (index: number, child: ReactNode) => ReactNode;
@@ -11,6 +13,7 @@ const TopLevelWrapperContext = createContext<TopLevelItemWrapper | null>(null);
 const RadioGroupContext = createContext<{
   name: string;
   value: string;
+  disabled: boolean;
   onChange?: (value: string) => void;
 } | null>(null);
 
@@ -226,6 +229,67 @@ function renderSvgIcon(name: string, size: string, color?: string): ReactElement
           <line x1="10" y1="14" x2="21" y2="3" />
         </svg>
       );
+    case "chevron-down":
+      return (
+        <svg {...strokeProps}>
+          <polyline points="6 9 12 15 18 9" />
+        </svg>
+      );
+    case "chevron-up":
+      return (
+        <svg {...strokeProps}>
+          <polyline points="18 15 12 9 6 15" />
+        </svg>
+      );
+    case "chevron-left":
+      return (
+        <svg {...strokeProps}>
+          <polyline points="15 18 9 12 15 6" />
+        </svg>
+      );
+    case "chevron-right":
+      return (
+        <svg {...strokeProps}>
+          <polyline points="9 18 15 12 9 6" />
+        </svg>
+      );
+    case "plus":
+      return (
+        <svg {...strokeProps}>
+          <line x1="12" y1="5" x2="12" y2="19" />
+          <line x1="5" y1="12" x2="19" y2="12" />
+        </svg>
+      );
+    case "minus":
+      return (
+        <svg {...strokeProps}>
+          <line x1="5" y1="12" x2="19" y2="12" />
+        </svg>
+      );
+    case "eye":
+      return (
+        <svg {...strokeProps}>
+          <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
+          <circle cx="12" cy="12" r="3" />
+        </svg>
+      );
+    case "eye-off":
+      return (
+        <svg {...strokeProps}>
+          <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
+          <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" />
+          <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
+          <line x1="2" y1="2" x2="22" y2="22" />
+        </svg>
+      );
+    case "help-circle":
+      return (
+        <svg {...strokeProps}>
+          <circle cx="12" cy="12" r="10" />
+          <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+          <line x1="12" y1="17" x2="12.01" y2="17" />
+        </svg>
+      );
     default:
       return null;
   }
@@ -334,34 +398,32 @@ function DilSvg({ props, children }: { props: Record<string, unknown>; children:
   );
 }
 
-function DilRadioGroup({ props, children }: { props: Record<string, unknown>; children: ReactNode }) {
+function DilRadioGroup({ children, direction, gap, value, onChange, label, disabled }: DilControlProps["radioGroup"]) {
   const [groupId] = useState(() => `dil-rg-${Math.random().toString(36).slice(2, 9)}`);
-  const direction = props.direction === "row" ? "row" : "column";
-  const value = props.value == null ? "" : String(props.value);
-  const onChange = typeof props.onChange === "function" ? props.onChange as (val: string) => void : undefined;
   return (
-    <RadioGroupContext.Provider value={{ name: groupId, value, onChange }}>
-      <div className="dil-radio-group" role="radiogroup" style={{ flexDirection: direction, gap: spaceValue(props.gap) || "6px" }}>
+    <RadioGroupContext.Provider value={{ name: groupId, value, disabled, onChange }}>
+      <div className="dil-radio-group" role="radiogroup" aria-label={label} aria-disabled={disabled || undefined} style={{ flexDirection: direction, gap }}>
         {children}
       </div>
     </RadioGroupContext.Provider>
   );
 }
 
-function DilRadio({ props, children }: { props: Record<string, unknown>; children: ReactNode }) {
+function DilRadio({ children, value, checked: standaloneChecked, onChange, label, disabled }: DilControlProps["radio"]) {
   const group = useContext(RadioGroupContext);
-  const val = props.value == null ? "" : String(props.value);
-  const checked = group ? group.value === val : Boolean(props.checked);
+  const checked = group ? group.value === value : standaloneChecked;
   return (
     <label className={`dil-radio${checked ? " is-checked" : ""}`}>
       <input
         type="radio"
         name={group?.name}
-        value={val}
+        value={value}
         checked={checked}
+        aria-label={label}
+        disabled={disabled || group?.disabled}
         onChange={() => {
-          group?.onChange?.(val);
-          if (typeof props.onChange === "function") (props.onChange as (v: string) => void)(val);
+          group?.onChange?.(value);
+          onChange?.(value);
         }}
       />
       <span>{children}</span>
@@ -369,7 +431,20 @@ function DilRadio({ props, children }: { props: Record<string, unknown>; childre
   );
 }
 
-function normalizeOptions(raw: unknown): Array<{ value: string; label: string }> {
+function controlAccessibility(props: Record<string, unknown>) {
+  const label = props["aria-label"] ?? props.ariaLabel ?? props.label;
+  return { label: typeof label === "string" ? label : undefined, disabled: Boolean(props.disabled) };
+}
+
+function controlChange<T>(props: Record<string, unknown>) {
+  return typeof props.onChange === "function" ? props.onChange as (value: T) => void : undefined;
+}
+
+function stringControl(props: Record<string, unknown>) {
+  return { ...controlAccessibility(props), value: String(props.value ?? ""), onChange: controlChange<string>(props) };
+}
+
+function normalizeOptions(raw: unknown): DilOption[] {
   if (!Array.isArray(raw)) return [];
   return raw.map((item) => {
     if (typeof item === "string" || typeof item === "number") return { value: String(item), label: String(item) };
@@ -377,7 +452,7 @@ function normalizeOptions(raw: unknown): Array<{ value: string; label: string }>
       const obj = item as Record<string, unknown>;
       const value = obj.value != null ? String(obj.value) : obj.id != null ? String(obj.id) : String(obj.label ?? "");
       const label = obj.label != null ? String(obj.label) : value;
-      return { value, label };
+      return { value, label, disabled: Boolean(obj.disabled) };
     }
     return { value: "", label: "" };
   }).filter((item) => item.label || item.value);
@@ -473,6 +548,433 @@ function DilCodeBlock({ code, language }: { code: string; language?: string }) {
   );
 }
 
+type ChartSeriesSpec = {
+  dataKey: string;
+  label: string;
+  color?: string;
+  valuePrefix?: string;
+  valueSuffix?: string;
+};
+
+type ChartsWidgetV2Spec = {
+  chartType: "line" | "area" | "bar" | "scatter";
+  title?: string;
+  subtitle?: string;
+  xKey: string;
+  xAxisLabel?: string;
+  yAxisLabel?: string;
+  xAxisScale?: string;
+  yAxisMin?: number;
+  yAxisMax?: number;
+  series: ChartSeriesSpec[];
+  data: Array<Record<string, unknown>>;
+};
+
+const CHART_PALETTE = [
+  "#1e6b5a",
+  "#2563eb",
+  "#d97706",
+  "#7c3aed",
+  "#e11d48",
+  "#0891b2"
+];
+
+function stripGenuiControlMarkers(raw: string): string {
+  return raw.replace(/[\uE200-\uE20F]/g, "");
+}
+
+function extractGenuiJsonPayload(raw: string): unknown {
+  const cleaned = stripGenuiControlMarkers(raw).trim();
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  try {
+    return JSON.parse(cleaned.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+}
+
+function parseChartsWidgetV2(widget: ClientDefinedWidgetData): ChartsWidgetV2Spec | null {
+  const isChartCandidate =
+    widget.widgetType === "charts_widget_v2"
+    || widget.language === "recharts-json"
+    || widget.category === "visualization"
+    || (typeof widget.matchedText === "string" && widget.matchedText.includes("charts_widget_v2"));
+  if (!isChartCandidate) return null;
+
+  let payload: unknown = null;
+  if (typeof widget.content === "string") {
+    payload = extractGenuiJsonPayload(widget.content);
+  } else if (widget.content && typeof widget.content === "object") {
+    payload = widget.content;
+  }
+  if (!payload && typeof widget.matchedText === "string") {
+    payload = extractGenuiJsonPayload(widget.matchedText);
+  }
+  if (!payload || typeof payload !== "object") return null;
+
+  const obj = payload as Record<string, unknown>;
+  const wrapper = obj.charts_widget_v2 && typeof obj.charts_widget_v2 === "object"
+    ? (obj.charts_widget_v2 as Record<string, unknown>)
+    : obj;
+  const content = wrapper.content && typeof wrapper.content === "object"
+    ? (wrapper.content as Record<string, unknown>)
+    : wrapper;
+
+  const rawData = Array.isArray(content.data) ? content.data.filter((d): d is Record<string, unknown> => Boolean(d && typeof d === "object")) : [];
+  const rawSeries = Array.isArray(content.series) ? content.series : [];
+  const xKey = typeof content.xKey === "string" ? content.xKey.trim() : "";
+  if (!xKey || rawData.length === 0 || rawSeries.length === 0) return null;
+
+  const series: ChartSeriesSpec[] = rawSeries
+    .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === "object" && typeof (s as Record<string, unknown>).dataKey === "string"))
+    .map((s) => ({
+      dataKey: String(s.dataKey),
+      label: typeof s.label === "string" && s.label.trim() ? s.label.trim() : String(s.dataKey),
+      ...(typeof s.color === "string" && s.color.trim() ? { color: s.color.trim() } : {}),
+      ...(typeof s.valuePrefix === "string" ? { valuePrefix: s.valuePrefix } : {}),
+      ...(typeof s.valueSuffix === "string" ? { valueSuffix: s.valueSuffix } : {})
+    }));
+  if (series.length === 0) return null;
+
+  const rawType = typeof content.chartType === "string" ? content.chartType.toLowerCase() : "line";
+  const chartType: ChartsWidgetV2Spec["chartType"] =
+    rawType === "bar" || rawType === "area" || rawType === "scatter" ? rawType : "line";
+
+  return {
+    chartType,
+    ...(typeof content.title === "string" && content.title.trim() ? { title: content.title.trim() } : {}),
+    ...(typeof content.subtitle === "string" && content.subtitle.trim() ? { subtitle: content.subtitle.trim() } : {}),
+    xKey,
+    ...(typeof content.xAxisLabel === "string" && content.xAxisLabel.trim() ? { xAxisLabel: content.xAxisLabel.trim() } : {}),
+    ...(typeof content.yAxisLabel === "string" && content.yAxisLabel.trim() ? { yAxisLabel: content.yAxisLabel.trim() } : {}),
+    ...(typeof content.xAxisScale === "string" ? { xAxisScale: content.xAxisScale } : {}),
+    ...(typeof content.yAxisMin === "number" && Number.isFinite(content.yAxisMin) ? { yAxisMin: content.yAxisMin } : {}),
+    ...(typeof content.yAxisMax === "number" && Number.isFinite(content.yAxisMax) ? { yAxisMax: content.yAxisMax } : {}),
+    series,
+    data: rawData
+  };
+}
+
+function formatChartNumber(value: number): string {
+  if (!Number.isFinite(value)) return "";
+  const abs = Math.abs(value);
+  if (abs === 0) return "0";
+  if (abs >= 1000) return String(Math.round(value * 10) / 10);
+  if (abs >= 10) return String(Math.round(value * 100) / 100);
+  return String(Math.round(value * 1000) / 1000);
+}
+
+function DilChartWidget({ spec }: { spec: ChartsWidgetV2Spec }) {
+  const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const gradPrefix = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+
+  const width = 640;
+  const height = spec.xAxisLabel ? 268 : 244;
+  const padLeft = 58;
+  const padRight = 22;
+  const padTop = 18;
+  const padBottom = spec.xAxisLabel ? 54 : 34;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
+
+  // Gather numeric Y range across all series
+  const yValues: number[] = [];
+  for (const row of spec.data) {
+    for (const s of spec.series) {
+      const v = Number(row[s.dataKey]);
+      if (Number.isFinite(v)) yValues.push(v);
+    }
+  }
+  const dataYMin = yValues.length ? Math.min(...yValues) : 0;
+  const dataYMax = yValues.length ? Math.max(...yValues) : 1;
+
+  let yMin = spec.yAxisMin ?? (spec.chartType === "bar" ? Math.min(0, dataYMin) : dataYMin);
+  let yMax = spec.yAxisMax ?? dataYMax;
+  if (yMin === yMax) {
+    const delta = Math.abs(yMin) > 0 ? Math.abs(yMin) * 0.2 : 1;
+    yMin -= delta;
+    yMax += delta;
+  } else if (spec.yAxisMin === undefined && spec.yAxisMax === undefined) {
+    const span = yMax - yMin;
+    if (spec.chartType !== "bar") yMin -= span * 0.08;
+    yMax += span * 0.08;
+  }
+
+  const yTickCount = 4;
+  const yTicks = Array.from({ length: yTickCount + 1 }, (_, i) => yMin + ((yMax - yMin) * i) / yTickCount);
+  const yToPx = (v: number) => padTop + plotH - ((v - yMin) / (yMax - yMin)) * plotH;
+
+  // Determine linear vs categorical X positions
+  const xNums = spec.data.map((row) => Number(row[spec.xKey]));
+  const useLinearX = spec.chartType !== "bar" && spec.xAxisScale === "linear" && xNums.every((n) => Number.isFinite(n));
+  const xMin = useLinearX ? Math.min(...xNums) : 0;
+  const xMax = useLinearX ? Math.max(...xNums) : Math.max(1, spec.data.length - 1);
+  const xToPx = (idx: number) => {
+    if (spec.data.length === 1) return padLeft + plotW / 2;
+    if (spec.chartType === "bar") {
+      const slot = plotW / spec.data.length;
+      return padLeft + slot * (idx + 0.5);
+    }
+    if (useLinearX && xMax > xMin) {
+      return padLeft + ((xNums[idx]! - xMin) / (xMax - xMin)) * plotW;
+    }
+    return padLeft + (idx / (spec.data.length - 1)) * plotW;
+  };
+
+  // Pick evenly spaced X tick indices to avoid crowding
+  const maxXTicks = 8;
+  const xTickStep = spec.data.length > maxXTicks ? Math.ceil(spec.data.length / maxXTicks) : 1;
+  const xTickIndices: number[] = [];
+  for (let i = 0; i < spec.data.length; i += xTickStep) xTickIndices.push(i);
+  if (spec.data.length > 1 && xTickIndices[xTickIndices.length - 1] !== spec.data.length - 1) {
+    xTickIndices.push(spec.data.length - 1);
+  }
+
+  const primarySuffix = spec.series.length === 1 ? (spec.series[0]?.valueSuffix || "") : "";
+  const primaryPrefix = spec.series.length === 1 ? (spec.series[0]?.valuePrefix || "") : "";
+  const activeRow = activeIndex !== null ? spec.data[activeIndex] : null;
+
+  const ariaLabel = spec.title || spec.xAxisLabel || spec.series.map((s) => s.label).join(" / ");
+
+  return (
+    <div className="dil-chart-card" onMouseLeave={() => setActiveIndex(null)}>
+      <div className="dil-chart-header">
+        <div className="dil-chart-title-wrap">
+          {spec.title && <div className="dil-chart-title">{spec.title}</div>}
+          <div className="dil-chart-legend" aria-label="图例">
+            {spec.series.map((s, sIdx) => {
+              const color = s.color || CHART_PALETTE[sIdx % CHART_PALETTE.length]!;
+              return (
+                <span key={s.dataKey} className="dil-chart-legend-item">
+                  <span className="dil-chart-legend-dot" style={{ background: color }} aria-hidden="true" />
+                  <span>{s.label}</span>
+                </span>
+              );
+            })}
+          </div>
+        </div>
+        {activeRow && (
+          <div className="dil-chart-readout" aria-live="polite">
+            <span className="dil-chart-readout-x">
+              {spec.xAxisLabel ? `${spec.xAxisLabel.replace(/\s*\([^)]*\)$/, "")} ` : ""}
+              {String(activeRow[spec.xKey] ?? "")}
+            </span>
+            {spec.series.map((s, sIdx) => {
+              const val = Number(activeRow[s.dataKey]);
+              if (!Number.isFinite(val)) return null;
+              const color = s.color || CHART_PALETTE[sIdx % CHART_PALETTE.length]!;
+              return (
+                <span key={s.dataKey} className="dil-chart-readout-val">
+                  <span className="dil-chart-legend-dot" style={{ background: color }} aria-hidden="true" />
+                  <span>{`${s.valuePrefix || ""}${formatChartNumber(val)}${s.valueSuffix || ""}`}</span>
+                </span>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <svg
+        className="dil-chart-svg"
+        viewBox={`0 0 ${width} ${height}`}
+        role="img"
+        aria-label={ariaLabel}
+      >
+        <defs>
+          {spec.series.map((s, sIdx) => {
+            const color = s.color || CHART_PALETTE[sIdx % CHART_PALETTE.length]!;
+            return (
+              <linearGradient key={s.dataKey} id={`${gradPrefix}-area-${sIdx}`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={color} stopOpacity="0.22" />
+                <stop offset="100%" stopColor={color} stopOpacity="0.02" />
+              </linearGradient>
+            );
+          })}
+        </defs>
+
+        {/* Horizontal gridlines & Y ticks */}
+        {yTicks.map((tick, idx) => {
+          const y = yToPx(tick);
+          return (
+            <g key={idx}>
+              <line
+                x1={padLeft}
+                x2={width - padRight}
+                y1={y}
+                y2={y}
+                className="dil-chart-grid-line"
+              />
+              <text
+                x={padLeft - 8}
+                y={y + 4}
+                textAnchor="end"
+                className="dil-chart-tick"
+              >
+                {`${primaryPrefix}${formatChartNumber(tick)}${primarySuffix}`}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* Baseline X axis */}
+        <line
+          x1={padLeft}
+          x2={width - padRight}
+          y1={padTop + plotH}
+          y2={padTop + plotH}
+          className="dil-chart-axis-line"
+        />
+
+        {/* Active vertical guide */}
+        {activeIndex !== null && (
+          <line
+            x1={xToPx(activeIndex)}
+            x2={xToPx(activeIndex)}
+            y1={padTop}
+            y2={padTop + plotH}
+            className="dil-chart-crosshair"
+          />
+        )}
+
+        {/* Series geometries */}
+        {spec.chartType === "bar" ? (
+          spec.data.map((row, idx) => {
+            const slotW = plotW / spec.data.length;
+            const groupW = Math.min(48, slotW * 0.68);
+            const barW = Math.max(4, (groupW - (spec.series.length - 1) * 3) / spec.series.length);
+            const baseZero = yToPx(Math.max(yMin, Math.min(yMax, 0)));
+            return (
+              <g key={idx}>
+                {spec.series.map((s, sIdx) => {
+                  const v = Number(row[s.dataKey]);
+                  if (!Number.isFinite(v)) return null;
+                  const yVal = yToPx(v);
+                  const barTop = Math.min(yVal, baseZero);
+                  const barH = Math.max(1, Math.abs(baseZero - yVal));
+                  const barX = xToPx(idx) - groupW / 2 + sIdx * (barW + 3);
+                  const color = s.color || CHART_PALETTE[sIdx % CHART_PALETTE.length]!;
+                  return (
+                    <rect
+                      key={s.dataKey}
+                      x={barX}
+                      y={barTop}
+                      width={barW}
+                      height={barH}
+                      rx={3}
+                      fill={color}
+                      opacity={activeIndex === null || activeIndex === idx ? 0.9 : 0.45}
+                    />
+                  );
+                })}
+              </g>
+            );
+          })
+        ) : (
+          spec.series.map((s, sIdx) => {
+            const color = s.color || CHART_PALETTE[sIdx % CHART_PALETTE.length]!;
+            const pts = spec.data
+              .map((row, idx) => {
+                const v = Number(row[s.dataKey]);
+                if (!Number.isFinite(v)) return null;
+                return { idx, x: xToPx(idx), y: yToPx(v), v };
+              })
+              .filter((p): p is { idx: number; x: number; y: number; v: number } => p !== null);
+
+            if (pts.length === 0) return null;
+            const linePath = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+            const areaPath = spec.chartType === "area" && pts.length > 1
+              ? `${linePath} L${pts[pts.length - 1]!.x.toFixed(1)},${(padTop + plotH).toFixed(1)} L${pts[0]!.x.toFixed(1)},${(padTop + plotH).toFixed(1)} Z`
+              : "";
+
+            return (
+              <g key={s.dataKey}>
+                {areaPath && <path d={areaPath} fill={`url(#${gradPrefix}-area-${sIdx})`} />}
+                {spec.chartType !== "scatter" && (
+                  <path
+                    d={linePath}
+                    fill="none"
+                    stroke={color}
+                    strokeWidth={2.25}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                )}
+                {pts.map((p) => {
+                  const isActive = activeIndex === p.idx;
+                  return (
+                    <circle
+                      key={p.idx}
+                      cx={p.x}
+                      cy={p.y}
+                      r={isActive ? 5 : (spec.chartType === "scatter" ? 4 : 3.2)}
+                      fill={isActive ? color : "var(--dil-card-bg, #ffffff)"}
+                      stroke={color}
+                      strokeWidth={2}
+                    />
+                  );
+                })}
+              </g>
+            );
+          })
+        )}
+
+        {/* X axis ticks */}
+        {xTickIndices.map((idx) => {
+          const x = xToPx(idx);
+          const rawVal = spec.data[idx]?.[spec.xKey];
+          const label = typeof rawVal === "number" ? formatChartNumber(rawVal) : String(rawVal ?? "");
+          return (
+            <text
+              key={idx}
+              x={x}
+              y={padTop + plotH + 18}
+              textAnchor="middle"
+              className="dil-chart-tick"
+            >
+              {label}
+            </text>
+          );
+        })}
+
+        {/* X axis title */}
+        {spec.xAxisLabel && (
+          <text
+            x={padLeft + plotW / 2}
+            y={height - 8}
+            textAnchor="middle"
+            className="dil-chart-axis-label"
+          >
+            {spec.xAxisLabel}
+          </text>
+        )}
+
+        {/* Interactive hover hit zones */}
+        {spec.data.map((_, idx) => {
+          const cx = xToPx(idx);
+          const prevX = idx > 0 ? xToPx(idx - 1) : padLeft;
+          const nextX = idx < spec.data.length - 1 ? xToPx(idx + 1) : width - padRight;
+          const left = idx === 0 ? padLeft : (prevX + cx) / 2;
+          const right = idx === spec.data.length - 1 ? width - padRight : (cx + nextX) / 2;
+          return (
+            <rect
+              key={idx}
+              x={left}
+              y={padTop}
+              width={Math.max(8, right - left)}
+              height={plotH}
+              fill="transparent"
+              style={{ cursor: "crosshair" }}
+              onMouseEnter={() => setActiveIndex(idx)}
+            />
+          );
+        })}
+      </svg>
+    </div>
+  );
+}
+
 function renderDilPrimitive(
   type: string,
   rawProps: Record<string, unknown> | null,
@@ -545,12 +1047,24 @@ function renderDilPrimitive(
       const invocationId = typeof props.invocationId === "string" ? props.invocationId : "";
       const widget = invocationId ? clientDefinedWidgets?.[invocationId] : undefined;
       if (!widget) return null;
+      const chartSpec = parseChartsWidgetV2(widget);
+      if (chartSpec) {
+        return <DilChartWidget key={key} spec={chartSpec} />;
+      }
       const isCodeBlock = widget.widgetType === "code_block" || widget.category === "code_block" || typeof widget.content === "string";
       if (isCodeBlock && typeof widget.content === "string") {
         return <DilCodeBlock key={key} code={widget.content} language={widget.language} />;
       }
       if (widget.matchedText) {
-        return <DilCodeBlock key={key} code={widget.matchedText} />;
+        const cleaned = stripGenuiControlMarkers(widget.matchedText).trim();
+        if (cleaned.startsWith("genui{") || widget.category === "visualization") {
+          return (
+            <div key={key} className="dil-chart-fallback">
+              <div className="dil-caption">暂不支持的内嵌组件（{widget.widgetType || widget.category || "genui"}）</div>
+            </div>
+          );
+        }
+        return <DilCodeBlock key={key} code={cleaned} />;
       }
       return null;
     }
@@ -630,118 +1144,163 @@ function renderDilPrimitive(
     case "table-cell":
       return props.header ? <th key={key} scope="col">{children}</th> : <td key={key}>{children}</td>;
     case "button": {
-      const variant = String(props.variant || "solid");
-      const color = String(props.color || "primary");
-      const size = String(props.size || "md");
-      const onClick = typeof props.onClick === "function" ? props.onClick as () => void : undefined;
+      const control = {
+        ...controlAccessibility(props),
+        children,
+        variant: String(props.variant || "solid"),
+        color: String(props.color || "primary"),
+        size: String(props.size || "md"),
+        block: Boolean(props.block),
+        onClick: typeof props.onClick === "function" ? props.onClick as () => void : undefined
+      };
       return (
-        <button
-          key={key}
-          type="button"
-          disabled={Boolean(props.disabled)}
-          className={`dil-button dil-btn-${variant} dil-btn-${color} dil-btn-${size}${props.block ? " is-block" : ""}`}
-          onClick={onClick}
-        >
-          {children}
-        </button>
+        <DilControl key={key} name="button" controlProps={control} fallback={
+          <button
+            type="button"
+            disabled={control.disabled}
+            aria-label={control.label}
+            className={`dil-button dil-btn-${control.variant} dil-btn-${control.color} dil-btn-${control.size}${control.block ? " is-block" : ""}`}
+            onClick={control.onClick}
+          >
+            {children}
+          </button>
+        } />
       );
     }
     case "slider": {
       const min = Number(props.min ?? 0);
-      const max = Number(props.max ?? 100);
-      const step = Number(props.step ?? 1);
       const value = Number(props.value ?? min);
-      const onChange = typeof props.onChange === "function" ? props.onChange as (v: number) => void : undefined;
-      const marks = Array.isArray(props.marks)
-        ? props.marks.filter((m): m is { value: number; label?: string } => Boolean(m && typeof m === "object" && "value" in m))
-        : [];
+      const control = {
+        ...controlAccessibility(props),
+        min,
+        max: Number(props.max ?? 100),
+        step: Number(props.step ?? 1),
+        value: Number.isFinite(value) ? value : min,
+        onChange: controlChange<number>(props),
+        marks: Array.isArray(props.marks)
+          ? props.marks.filter((m): m is { value: number; label?: string } => Boolean(m && typeof m === "object" && "value" in m))
+          : []
+      };
       return (
-        <div key={key} className="dil-slider-wrap">
-          <input
-            type="range"
-            className="dil-slider"
-            min={min}
-            max={max}
-            step={step}
-            value={Number.isFinite(value) ? value : min}
-            onChange={(event) => onChange?.(Number(event.target.value))}
-          />
-          {marks.length > 0 && (
-            <div className="dil-slider-marks">
-              {marks.map((mark, index) => <span key={index}>{mark.label ?? String(mark.value)}</span>)}
-            </div>
-          )}
-        </div>
+        <DilControl key={key} name="slider" controlProps={control} fallback={
+          <div className="dil-slider-wrap">
+            <input
+              type="range"
+              className="dil-slider"
+              aria-label={control.label}
+              disabled={control.disabled}
+              min={control.min}
+              max={control.max}
+              step={control.step}
+              value={control.value}
+              onChange={(event) => control.onChange?.(Number(event.target.value))}
+            />
+            {control.marks.length > 0 && (
+              <div className="dil-slider-marks">
+                {control.marks.map((mark, index) => <span key={index}>{mark.label ?? String(mark.value)}</span>)}
+              </div>
+            )}
+          </div>
+        } />
       );
     }
     case "checkbox": {
-      const checked = Boolean(props.checked);
-      const onChange = typeof props.onChange === "function" ? props.onChange as (v: boolean) => void : undefined;
+      const control = {
+        ...controlAccessibility(props),
+        children,
+        checked: Boolean(props.checked),
+        lineThrough: Boolean(props.lineThrough),
+        onChange: controlChange<boolean>(props)
+      };
       return (
-        <label key={key} className={`dil-checkbox${checked ? " is-checked" : ""}${props.lineThrough ? " is-struck" : ""}`}>
-          <input
-            type="checkbox"
-            className="dil-checkbox-input"
-            checked={checked}
-            onChange={(event) => onChange?.(event.target.checked)}
-          />
-          <span className="dil-checkbox-circle" aria-hidden="true">{checked ? "✓" : ""}</span>
-          {children != null && <span className="dil-checkbox-label">{children}</span>}
-        </label>
+        <DilControl key={key} name="checkbox" controlProps={control} fallback={
+          <label className={`dil-checkbox${control.checked ? " is-checked" : ""}${control.lineThrough ? " is-struck" : ""}`}>
+            <input
+              type="checkbox"
+              className="dil-checkbox-input"
+              aria-label={control.label}
+              disabled={control.disabled}
+              checked={control.checked}
+              onChange={(event) => control.onChange?.(event.target.checked)}
+            />
+            <span className="dil-checkbox-circle" aria-hidden="true">{control.checked ? "✓" : ""}</span>
+            {children != null && <span className="dil-checkbox-label">{children}</span>}
+          </label>
+        } />
       );
     }
-    case "radio-group":
-      return <DilRadioGroup key={key} props={omitKey(props)}>{children}</DilRadioGroup>;
-    case "radio":
-      return <DilRadio key={key} props={omitKey(props)}>{children}</DilRadio>;
+    case "radio-group": {
+      const control: DilControlProps["radioGroup"] = {
+        ...stringControl(props),
+        children,
+        direction: props.direction === "row" ? "row" : "column",
+        gap: spaceValue(props.gap) || "6px"
+      };
+      return <DilControl key={key} name="radioGroup" controlProps={control} fallback={<DilRadioGroup {...control} />} />;
+    }
+    case "radio": {
+      const control = { ...stringControl(props), children, checked: Boolean(props.checked) };
+      return <DilControl key={key} name="radio" controlProps={control} fallback={<DilRadio {...control} />} />;
+    }
     case "segmented-control": {
-      const options = normalizeOptions(props.options);
-      const value = props.value == null ? "" : String(props.value);
-      const onChange = typeof props.onChange === "function" ? props.onChange as (v: string) => void : undefined;
+      const control = { ...stringControl(props), options: normalizeOptions(props.options) };
       return (
-        <div key={key} className="dil-segmented" role="group">
-          {options.map((opt) => (
-            <button
-              key={opt.value}
-              type="button"
-              aria-pressed={opt.value === value}
-              className={`dil-seg-btn${opt.value === value ? " is-active" : ""}`}
-              onClick={() => onChange?.(opt.value)}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
+        <DilControl key={key} name="segmented" controlProps={control} fallback={
+          <div className="dil-segmented" role="group" aria-label={control.label}>
+            {control.options.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                disabled={control.disabled || opt.disabled}
+                aria-pressed={opt.value === control.value}
+                className={`dil-seg-btn${opt.value === control.value ? " is-active" : ""}`}
+                onClick={() => control.onChange?.(opt.value)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        } />
       );
     }
     case "select": {
-      const options = normalizeOptions(props.options);
-      const value = props.value == null ? "" : String(props.value);
-      const onChange = typeof props.onChange === "function" ? props.onChange as (v: string) => void : undefined;
+      const control = { ...stringControl(props), options: normalizeOptions(props.options) };
       return (
-        <select
-          key={key}
-          className="dil-select"
-          value={value}
-          onChange={(event) => onChange?.(event.target.value)}
-        >
-          {options.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
-        </select>
+        <DilControl key={key} name="select" controlProps={control} fallback={
+          <select
+            className="dil-select"
+            aria-label={control.label}
+            disabled={control.disabled}
+            value={control.value}
+            onChange={(event) => control.onChange?.(event.target.value)}
+          >
+            {control.options.map((opt) => (
+              <option key={opt.value} value={opt.value} disabled={opt.disabled}>{opt.label}</option>
+            ))}
+          </select>
+        } />
       );
     }
     case "input": {
-      const inputType = String(props.inputType || props.type || "text");
-      const value = props.value == null ? "" : String(props.value);
-      const onChange = typeof props.onChange === "function" ? props.onChange as (v: string) => void : undefined;
+      const control = {
+        ...stringControl(props),
+        type: String(props.inputType || props.type || "text"),
+        placeholder: typeof props.placeholder === "string" ? props.placeholder : undefined,
+        readOnly: Boolean(props.readOnly)
+      };
       return (
-        <input
-          key={key}
-          type={inputType}
-          className="dil-input"
-          placeholder={typeof props.placeholder === "string" ? props.placeholder : undefined}
-          value={value}
-          onChange={(event) => onChange?.(event.target.value)}
-        />
+        <DilControl key={key} name="input" controlProps={control} fallback={
+          <input
+            type={control.type}
+            className="dil-input"
+            aria-label={control.label}
+            disabled={control.disabled}
+            readOnly={control.readOnly}
+            placeholder={control.placeholder}
+            value={control.value}
+            onChange={(event) => control.onChange?.(event.target.value)}
+          />
+        } />
       );
     }
     case "math": {
@@ -1295,7 +1854,7 @@ function compileDilRoot(interactive: InteractiveData): React.ComponentType | nul
     const RawRoot = renderedElement.type as (props: Record<string, unknown>) => ReactNode;
     return function WrappedDilRoot() {
       const wrapItem = useContext(TopLevelWrapperContext);
-      const tree = RawRoot({});
+      const tree = RawRoot(renderedElement.props as Record<string, unknown>);
       return <>{renderWrappedTree(tree, wrapItem)}</>;
     };
   }
@@ -1411,247 +1970,3 @@ function mapJustify(value: unknown): CSSProperties["justifyContent"] {
   if (value === "between") return "space-between";
   return undefined;
 }
-
-export const DIL_RUNTIME_CSS = `${KATEX_INLINE_CSS}
-:root {
-  color-scheme: light dark;
-  --dil-bg: #fcfcfc;
-  --dil-card-bg: #ffffff;
-  --dil-surface: #f3f3f3;
-  --dil-surface-2: #f5f5f5;
-  --dil-surface-3: #ececec;
-  --dil-hover: #e6e6e6;
-  --dil-text: #0d0d0d;
-  --dil-title: #0d0d0d;
-  --dil-muted: #5d5d5d;
-  --dil-subtle: #8f8f8f;
-  --dil-border: rgba(0, 0, 0, 0.10);
-  --dil-border-strong: rgba(0, 0, 0, 0.16);
-  --dil-primary-bg: #0d0d0d;
-  --dil-primary-fg: #ffffff;
-  --dil-accent: #0d0d0d;
-  --dil-accent-bg: rgba(0, 0, 0, 0.06);
-  --dil-accent-border: rgba(0, 0, 0, 0.24);
-  --dil-accent-fg: #0d0d0d;
-  --dil-success: #15803d;
-  --dil-success-bg: rgba(21, 128, 61, 0.10);
-  --dil-danger: #dc2626;
-  --dil-danger-bg: rgba(220, 38, 38, 0.10);
-  --dil-warning: #b45309;
-  --dil-warning-bg: rgba(180, 83, 9, 0.10);
-  --dil-info: #0369a1;
-  --dil-info-bg: rgba(3, 105, 161, 0.10);
-  --dil-tok-key: #9a6700;
-  --dil-tok-string: #1a7f37;
-  --dil-tok-number: #0550ae;
-  --dil-tok-literal: #0550ae;
-  --dil-tok-keyword: #8250df;
-  --dil-tok-comment: #6e7781;
-  --dil-tok-fn: #953800;
-  --dil-tok-type: #0550ae;
-  --dil-tok-punct: #57606a;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --dil-bg: #0e0e0e;
-    --dil-card-bg: #181818;
-    --dil-surface: #212121;
-    --dil-surface-2: #161616;
-    --dil-surface-3: #2a2a2a;
-    --dil-hover: #2c2c2c;
-    --dil-text: #ededed;
-    --dil-title: #f5f5f5;
-    --dil-muted: #a3a3a3;
-    --dil-subtle: #7a7a7a;
-    --dil-border: rgba(255, 255, 255, 0.10);
-    --dil-border-strong: rgba(255, 255, 255, 0.16);
-    --dil-primary-bg: #ffffff;
-    --dil-primary-fg: #0d0d0d;
-    --dil-accent: #ededed;
-    --dil-accent-bg: rgba(255, 255, 255, 0.09);
-    --dil-accent-border: rgba(255, 255, 255, 0.26);
-    --dil-accent-fg: #f5f5f5;
-    --dil-success: #4ade80;
-    --dil-success-bg: rgba(74, 222, 128, 0.14);
-    --dil-danger: #f87171;
-    --dil-danger-bg: rgba(248, 113, 113, 0.14);
-    --dil-warning: #fbbf24;
-    --dil-warning-bg: rgba(251, 191, 36, 0.14);
-    --dil-info: #38bdf8;
-    --dil-info-bg: rgba(56, 189, 248, 0.14);
-    --dil-tok-key: #e5b567;
-    --dil-tok-string: #7ee787;
-    --dil-tok-number: #79c0ff;
-    --dil-tok-literal: #79c0ff;
-    --dil-tok-keyword: #d2a8ff;
-    --dil-tok-comment: #8b949e;
-    --dil-tok-fn: #ffa657;
-    --dil-tok-type: #79c0ff;
-    --dil-tok-punct: #9ca3af;
-  }
-}
-.dil-root [data-theme="dark"] {
-  --dil-text: #ededed;
-  --dil-title: #ffffff;
-  --dil-muted: rgba(255, 255, 255, 0.78);
-  --dil-subtle: rgba(255, 255, 255, 0.62);
-  --dil-border: rgba(255, 255, 255, 0.24);
-  --dil-border-strong: rgba(255, 255, 255, 0.36);
-  --dil-surface: rgba(255, 255, 255, 0.12);
-  --dil-surface-2: rgba(255, 255, 255, 0.08);
-  --dil-surface-3: rgba(255, 255, 255, 0.16);
-  color: var(--dil-text);
-}
-.dil-root [data-theme="light"] {
-  --dil-text: #0d0d0d;
-  --dil-title: #0d0d0d;
-  --dil-muted: #5d5d5d;
-  --dil-subtle: #8f8f8f;
-  --dil-border: rgba(0, 0, 0, 0.10);
-  --dil-border-strong: rgba(0, 0, 0, 0.18);
-  --dil-surface: #f3f3f3;
-  --dil-surface-2: #f5f5f5;
-  --dil-surface-3: #ececec;
-  color: var(--dil-text);
-}
-.dil-root { color: var(--dil-text); font: 15px/1.72 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; max-width: 100%; }
-.dil-toolbar { display: flex; justify-content: flex-end; margin: -4px 0 8px; }
-.dil-toolbar-toggle { border: 1px solid var(--dil-border); background: transparent; color: var(--dil-muted); border-radius: 9999px; padding: 2px 10px; font-size: 11.5px; cursor: pointer; transition: background 0.15s, color 0.15s; }
-.dil-toolbar-toggle:hover { background: var(--dil-surface-3); color: var(--dil-text); }
-.dil-stage { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-.dil-card { display: flex; flex-direction: column; border: 1px solid var(--dil-border); border-radius: 18px; background: var(--dil-card-bg); min-width: 0; overflow: hidden; }
-.dil-box { min-width: 0; }
-.dil-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
-.dil-grid { display: grid; gap: 10px; min-width: 0; max-width: 100%; }
-.dil-grid-item { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-.dil-divider { border: 0; border-top: 1px solid var(--dil-border); margin: 6px 0; width: 100%; align-self: stretch; }
-.dil-title { margin: 10px 0 4px; color: var(--dil-title); line-height: 1.38; font-weight: 600; text-wrap: balance; }
-.dil-title-2xl { font-size: 22px; }
-.dil-title-xl { font-size: 19px; }
-.dil-title-lg { font-size: 16.5px; }
-.dil-title-md { font-size: 15px; }
-.dil-title-sm { font-size: 14px; }
-.dil-text { margin: 2px 0; overflow-wrap: anywhere; }
-.dil-text.is-inline { display: inline; margin: 0; }
-.dil-pressable { appearance: none; border: 0; background: transparent; padding: 0; color: inherit; font: inherit; text-align: inherit; cursor: pointer; }
-.dil-pressable.is-inline { display: inline; }
-.dil-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
-.dil-caption { font-size: 12.5px; color: var(--dil-muted); line-height: 1.5; }
-.dil-label { font-size: 13.5px; font-weight: 500; color: var(--dil-muted); }
-.dil-icon { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; line-height: 1; }
-.dil-icon-svg svg { display: block; }
-.dil-inline-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; background: var(--dil-surface-3); padding: 1px 6px; border-radius: 6px; }
-.dil-code-block { overflow: auto; margin: 0; padding: 12px 14px; border-radius: 12px; background: var(--dil-surface); border: 1px solid var(--dil-border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; line-height: 1.55; }
-.dil-code-widget { border-radius: 16px; border: 1px solid var(--dil-border); background: var(--dil-surface); overflow: hidden; }
-.dil-code-widget-header { display: flex; align-items: center; justify-content: space-between; padding: 8px 14px 4px; font-size: 12px; font-weight: 600; color: var(--dil-text); letter-spacing: 0.02em; }
-.dil-code-widget-lang { display: inline-flex; align-items: center; gap: 6px; }
-.dil-code-copy-wrap { position: relative; display: inline-flex; align-items: center; }
-.dil-code-copy-btn { border: 0; background: transparent; color: var(--dil-muted); font-size: 11.5px; font-weight: 500; min-width: 24px; min-height: 24px; padding: 2px 8px; border-radius: 9999px; cursor: pointer; transition: background 0.15s, color 0.15s; }
-.dil-code-copy-btn:hover { background: var(--dil-hover); color: var(--dil-text); }
-.dil-code-copy-btn[data-failed] { color: var(--dil-danger); }
-.dil-code-widget .dil-code-block { border: 0; border-radius: 0; background: transparent; padding: 8px 14px 14px; }
-.dil-tok-key { color: var(--dil-tok-key); }
-.dil-tok-string { color: var(--dil-tok-string); }
-.dil-tok-number { color: var(--dil-tok-number); }
-.dil-tok-literal { color: var(--dil-tok-literal); }
-.dil-tok-keyword { color: var(--dil-tok-keyword); }
-.dil-tok-comment { color: var(--dil-tok-comment); font-style: italic; }
-.dil-tok-fn { color: var(--dil-tok-fn); }
-.dil-tok-type { color: var(--dil-tok-type); }
-.dil-tok-punct { color: var(--dil-tok-punct); }
-.dil-list { margin: 2px 0; padding-left: 20px; display: flex; flex-direction: column; gap: 3px; }
-.dil-list-item { margin: 0; }
-.dil-list-item .dil-text { margin: 0; }
-.dil-table-wrap { overflow-x: auto; max-width: 100%; }
-.dil-table { width: 100%; border-collapse: collapse; font-size: 14px; }
-.dil-table th, .dil-table td { border-bottom: 1px solid var(--dil-border); padding: 9px 10px; text-align: left; vertical-align: middle; }
-.dil-table th { font-weight: 600; font-size: 14px; color: var(--dil-title); border-bottom-color: var(--dil-border); }
-.dil-table th .dil-text, .dil-table td .dil-text { margin: 0; }
-.dil-svg { display: block; max-width: 100%; height: auto; color: var(--dil-text); }
-.dil-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 14px; border-radius: 9999px; font-size: 13px; font-weight: 500; cursor: pointer; transition: background 0.15s, border-color 0.15s, opacity 0.15s; border: 1px solid var(--dil-primary-bg); background: var(--dil-primary-bg); color: var(--dil-primary-fg); max-width: 100%; }
-.dil-button:hover { opacity: 0.88; }
-.dil-button:disabled { opacity: 0.4; cursor: not-allowed; }
-.dil-button.is-block { width: 100%; }
-.dil-btn-sm { padding: 5px 10px; font-size: 12.5px; }
-.dil-btn-outline { background: transparent; color: var(--dil-text); border-color: var(--dil-border-strong); }
-.dil-btn-outline:hover { background: var(--dil-surface-3); opacity: 1; }
-.dil-btn-ghost { background: transparent; color: var(--dil-muted); border-color: transparent; }
-.dil-btn-ghost:hover { background: var(--dil-surface-3); color: var(--dil-text); opacity: 1; }
-.dil-slider-wrap { display: flex; flex-direction: column; gap: 4px; width: 100%; }
-.dil-slider { width: 100%; accent-color: var(--dil-primary-bg); cursor: pointer; }
-.dil-slider-marks { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--dil-muted); }
-.dil-checkbox { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 14px; position: relative; }
-.dil-checkbox-input { position: absolute; opacity: 0; width: 18px; height: 18px; margin: 0; cursor: pointer; }
-.dil-checkbox-circle { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; flex-shrink: 0; border-radius: 9999px; border: 1.5px solid var(--dil-border-strong); background: transparent; color: var(--dil-primary-fg); font-size: 11px; font-weight: 700; transition: background 0.15s, border-color 0.15s; }
-.dil-checkbox:hover .dil-checkbox-circle { border-color: var(--dil-muted); }
-.dil-checkbox:has(.dil-checkbox-input:focus-visible) .dil-checkbox-circle { outline: 2px solid var(--dil-primary-bg); outline-offset: 2px; }
-.dil-checkbox.is-checked .dil-checkbox-circle { background: var(--dil-primary-bg); border-color: var(--dil-primary-bg); }
-.dil-checkbox.is-struck .dil-checkbox-label { text-decoration: line-through; color: var(--dil-muted); }
-.dil-radio-group { display: flex; flex-direction: column; gap: 6px; }
-.dil-radio { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--dil-border); cursor: pointer; font-size: 13.5px; background: transparent; color: var(--dil-text); transition: background 0.15s, border-color 0.15s; }
-.dil-radio:hover { background: var(--dil-surface-3); }
-.dil-radio:has(input:focus-visible) { outline: 2px solid var(--dil-primary-bg); outline-offset: 2px; }
-.dil-radio.is-checked { border-color: var(--dil-accent-border); background: var(--dil-accent-bg); }
-.dil-segmented { display: inline-flex; flex-wrap: wrap; gap: 3px; padding: 3px; border-radius: 9999px; background: var(--dil-surface-3); border: 1px solid var(--dil-border); }
-.dil-seg-btn { border: 0; background: transparent; color: var(--dil-muted); min-height: 24px; padding: 5px 12px; border-radius: 9999px; font-size: 13px; cursor: pointer; font-weight: 500; transition: background 0.15s, color 0.15s; }
-.dil-seg-btn.is-active { background: var(--dil-primary-bg); color: var(--dil-primary-fg); }
-.dil-select, .dil-input { width: 100%; padding: 7px 14px; border-radius: 9999px; border: 1px solid var(--dil-border-strong); background: transparent; color: var(--dil-title); font-size: 13.5px; max-width: 100%; transition: border-color 0.15s, background 0.15s; }
-.dil-select:focus-visible, .dil-input:focus-visible, .dil-button:focus-visible, .dil-code-copy-btn:focus-visible, .dil-seg-btn:focus-visible, .dil-pressable:focus-visible, .dil-async-image:focus-visible, .dil-bento-tile:focus-visible { outline: 2px solid var(--dil-primary-bg); outline-offset: 2px; }
-.dil-select:focus, .dil-input:focus { border-color: var(--dil-muted); background: var(--dil-surface-3); }
-.dil-input::placeholder { color: var(--dil-subtle); }
-.dil-math-block { margin: 10px 0; padding: 6px 4px; text-align: center; overflow-x: auto; overflow-y: hidden; color: inherit; }
-.dil-math-block .katex-display { margin: 0; }
-.dil-math-block .katex { font-size: 1.14em; }
-.dil-math-inline { display: inline; color: inherit; }
-.dil-math-inline .katex { font-size: 1.04em; }
-.dil-math-fallback { font-family: ui-serif, Georgia, Cambria, serif; }
-.dil-inline-link { color: inherit; text-decoration: none; display: inline-flex; align-items: baseline; gap: 3px; border-radius: 4px; transition: opacity 0.15s; }
-.dil-inline-link:hover { text-decoration: underline; text-underline-offset: 3px; }
-.dil-link-arrow { font-size: 0.8em; opacity: 0.65; }
-.dil-cite-pill { display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border-radius: 9999px; font-size: 11px; font-weight: 500; line-height: 1.5; background: var(--dil-surface); color: var(--dil-muted); text-decoration: none; border: 1px solid var(--dil-border); margin: 0 2px 0 4px; vertical-align: 1px; transition: background 0.15s, color 0.15s; }
-.dil-cite-pill:hover { background: var(--dil-hover); color: var(--dil-text); }
-.dil-link-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border-radius: 9999px; font-size: 12px; background: var(--dil-surface-3); color: var(--dil-text); text-decoration: none; border: 1px solid var(--dil-border); margin: 2px 4px 2px 0; }
-.dil-link-pill:hover { background: var(--dil-hover); }
-.dil-link-pill.is-static { color: var(--dil-muted); }
-.dil-file-cite { display: inline-flex; align-items: center; gap: 3px; padding: 1px 8px; border-radius: 9999px; font-size: 11.5px; background: var(--dil-surface-3); color: var(--dil-muted); border: 1px solid var(--dil-border); margin: 0 3px; vertical-align: baseline; }
-.dil-async-image { display: block; width: 100%; margin: 0; padding: 0; border: 0; border-radius: 14px; overflow: hidden; background: var(--dil-surface-3); cursor: zoom-in; }
-.dil-async-image img { display: block; width: 100%; height: 100%; object-fit: cover; transition: transform 0.2s ease; }
-.dil-async-image:hover img { transform: scale(1.02); }
-.dil-bento-grid { display: grid; grid-template-columns: 2fr 1fr; grid-template-rows: 1fr 1fr; gap: 4px; width: 100%; aspect-ratio: 16 / 10; border-radius: 16px; overflow: hidden; background: var(--dil-surface-3); }
-.dil-image-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; width: 100%; border-radius: 16px; overflow: hidden; background: var(--dil-surface-3); }
-.dil-image-pair .dil-bento-tile { aspect-ratio: 4 / 3; }
-.dil-bento-tile { position: relative; display: block; width: 100%; height: 100%; padding: 0; border: 0; background: var(--dil-surface-3); overflow: hidden; cursor: zoom-in; }
-.dil-bento-hero { grid-row: 1 / span 2; }
-.dil-bento-tile img { display: block; width: 100%; height: 100%; object-fit: cover; transition: transform 0.2s ease; }
-.dil-bento-tile:hover img { transform: scale(1.02); }
-.dil-bento-count { position: absolute; right: 8px; bottom: 8px; display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 9999px; background: rgba(0, 0, 0, 0.72); color: #ffffff; font-size: 12px; font-weight: 500; backdrop-filter: blur(4px); }
-.dil-image-fallback { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 16px; border-radius: 14px; background: var(--dil-surface-3); border: 1px dashed var(--dil-border-strong); color: var(--dil-muted); font-size: 13px; text-align: center; }
-dialog.dil-lightbox { padding: 0; border: 0; background: transparent; color: inherit; max-width: min(780px, calc(100vw - 32px)); width: 100%; max-height: 90vh; margin: auto; overflow: visible; opacity: 0; transform: scale(0.97); transition: opacity 0.16s ease, transform 0.16s ease, display 0.16s ease, overlay 0.16s ease; transition-behavior: allow-discrete; }
-dialog.dil-lightbox[open] { display: flex; opacity: 1; transform: scale(1); }
-@starting-style { dialog.dil-lightbox[open] { opacity: 0; transform: scale(0.97); } }
-dialog.dil-lightbox:modal { overscroll-behavior: contain; }
-dialog.dil-lightbox::backdrop { background: rgba(0, 0, 0, 0.82); overflow: hidden; overscroll-behavior: contain; opacity: 0; transition: opacity 0.16s ease, display 0.16s ease, overlay 0.16s ease; transition-behavior: allow-discrete; }
-dialog.dil-lightbox[open]::backdrop { opacity: 1; }
-@starting-style { dialog.dil-lightbox[open]::backdrop { opacity: 0; } }
-.dil-lightbox-panel { width: 100%; max-height: 90vh; display: flex; flex-direction: column; gap: 10px; background: var(--dil-surface); border: 1px solid var(--dil-border-strong); border-radius: 16px; padding: 12px; overflow: hidden; }
-.dil-lightbox-header { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; color: var(--dil-muted); }
-.dil-lightbox-counter { margin: 0; font-size: 12.5px; font-weight: 500; color: var(--dil-muted); }
-.dil-lightbox-close { border: 0; background: var(--dil-surface-3); color: var(--dil-text); min-width: 28px; min-height: 28px; border-radius: 9999px; cursor: pointer; }
-.dil-lightbox-close:focus-visible, .dil-lightbox-thumb:focus-visible { outline: 2px solid var(--dil-primary-bg); outline-offset: 2px; }
-.dil-lightbox-body { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; background: var(--dil-surface-2); border-radius: 10px; }
-.dil-lightbox-body img { max-width: 100%; max-height: 60vh; object-fit: contain; }
-.dil-lightbox-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12.5px; color: var(--dil-muted); }
-.dil-lightbox-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dil-lightbox-source { color: var(--dil-text); text-decoration: none; white-space: nowrap; }
-.dil-lightbox-thumbs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
-.dil-lightbox-thumb { width: 56px; height: 42px; flex-shrink: 0; padding: 0; border-radius: 8px; overflow: hidden; border: 2px solid transparent; background: var(--dil-surface-3); cursor: pointer; }
-.dil-lightbox-thumb.is-active { border-color: var(--dil-primary-bg); }
-.dil-lightbox-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.dil-fallback-md { white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, monospace; font-size: 13px; background: var(--dil-surface-2); color: var(--dil-text); padding: 12px; border-radius: 12px; border: 1px solid var(--dil-border); }
-@media (prefers-reduced-motion: reduce) {
-  .dil-async-image img, .dil-bento-tile img { transition: none; }
-  .dil-async-image:hover img, .dil-bento-tile:hover img { transform: none; }
-  dialog.dil-lightbox { transform: none; }
-  dialog.dil-lightbox[open] { transform: none; }
-}
-`;

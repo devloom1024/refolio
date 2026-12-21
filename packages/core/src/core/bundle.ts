@@ -9,7 +9,7 @@ import type {
   MessageRole,
   PerMessageNaming
 } from "./contracts";
-import { DIL_RUNTIME_CSS } from "./dil-runtime";
+import { DIL_RUNTIME_CSS } from "./dil-styles";
 import { INTERACTIVE_HTML_RUNTIME_JS } from "./generated-html-runtime";
 import { MDX_RUNTIME_COMPONENTS_JS } from "./generated-mdx-runtime";
 import { splitDilToIdiomaticMdx, splitDilToMarkdown, type MdxSplitResult } from "./mdx-splitter";
