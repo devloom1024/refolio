@@ -15,7 +15,6 @@ import { uploadProjectLogo } from "../storage/studio-db";
 type Generation = { sources: SourceConversation[]; options: ProjectSourceOptions };
 
 type ProjectDetailsViewProps = {
-  macDesktop: boolean;
   sources: SourceConversation[];
   sourceIds?: string[];
   project?: StudioMdxProject;
@@ -28,7 +27,7 @@ const creationModes = [
   { value: "sources", title: "从素材生成", description: "将会话拆成目录和页面", icon: Sparkles }
 ] as const;
 
-export function ProjectDetailsView({ macDesktop, sources, sourceIds, project, onSave, onCancel }: ProjectDetailsViewProps) {
+export function ProjectDetailsView({ sources, sourceIds, project, onSave, onCancel }: ProjectDetailsViewProps) {
   const [title, setTitle] = useState(() => project?.title || (sourceIds?.length === 1
     ? sources.find((source) => source.id === sourceIds[0])?.document.title || ""
     : ""));
@@ -113,9 +112,10 @@ export function ProjectDetailsView({ macDesktop, sources, sourceIds, project, on
   }
 
   return (
-    <div className="studio-scroll-region min-h-0 flex-1 overflow-y-auto bg-background px-4 pt-6 pb-10 sm:px-8">
+    <div className="studio-scroll-region min-h-0 flex-1 overflow-y-auto bg-background px-4 pb-10 sm:px-8">
+      <div aria-hidden="true" className="wails-drag-bar -mx-4 h-6 sm:-mx-8" />
       <div className="mx-auto flex max-w-(--studio-form-width) flex-col gap-6">
-        <header className={cn("wails-drag-bar flex items-center gap-2", macDesktop && "ps-4")}>
+        <header className="wails-drag-bar flex items-center gap-2">
           <Button variant="ghost" size="icon" aria-label="返回" disabled={saving} onClick={onCancel}>
             <ArrowLeft aria-hidden="true" />
           </Button>

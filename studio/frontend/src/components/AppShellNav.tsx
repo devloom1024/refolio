@@ -51,9 +51,9 @@ export function AppShellNav({
   return (
     <aside
       aria-label="主功能导航"
-      className="flex h-full w-14 shrink-0 flex-col items-center bg-sidebar text-sidebar-foreground select-none"
+      className="flex h-full w-(--studio-rail-width) shrink-0 flex-col items-center bg-sidebar text-sidebar-foreground select-none"
     >
-      <div className="wails-drag-bar flex h-12 w-full shrink-0 items-center justify-center">
+      <div className={`wails-drag-bar flex w-full shrink-0 items-center justify-center ${macDesktop ? "h-14" : "h-12"}`}>
         {!macDesktop && (
           <Tooltip>
             <TooltipTrigger
@@ -76,7 +76,7 @@ export function AppShellNav({
       </div>
 
       {/* Primary Domain Navigation */}
-      <nav aria-label="主视图" className="flex flex-1 flex-col items-center gap-1 py-2">
+      <nav aria-label="主视图" className={`flex flex-1 flex-col items-center gap-1 pb-2 ${macDesktop ? "" : "pt-2"}`}>
         <Tooltip>
           <TooltipTrigger
             render={

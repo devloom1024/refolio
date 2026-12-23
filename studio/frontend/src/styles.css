@@ -9,6 +9,7 @@
 }
 
 .studio-window {
+  --studio-rail-width: 3.5rem;
   --studio-frame-inset: 0.5rem;
   --studio-sidebar-width: 16rem;
   --studio-page-width: 60rem;
@@ -16,6 +17,11 @@
   --studio-form-width: 40rem;
   --studio-toc-width: 13.5rem;
   --studio-chrome-border: color-mix(in srgb, var(--border) 55%, transparent);
+}
+
+/* Centre the rail under the native HiddenInset traffic lights. */
+.studio-window[data-mac-desktop] {
+  --studio-rail-width: 5rem;
 }
 
 .studio-workspace {
@@ -28,7 +34,7 @@
 .studio-window-drag-strip {
   position: absolute;
   inset-block-start: 0;
-  inset-inline: 3.5rem 0;
+  inset-inline: var(--studio-rail-width) 0;
   block-size: var(--studio-frame-inset);
 }
 
@@ -555,13 +561,22 @@
   background: color-mix(in srgb, var(--muted) 55%, transparent);
 }
 
-/* Wails v3 macOS HiddenInset draggable titlebar region */
-.wails-drag-bar {
+/* Wails reads the computed property on the actual pointer target. Leave
+   the space between tabs draggable, including the nav and scroll container. */
+[data-mac-desktop] .wails-drag-bar {
   --wails-draggable: drag;
+  -webkit-user-select: none;
+  user-select: none;
 }
-.wails-drag-bar button,
-.wails-drag-bar input,
-.wails-drag-bar nav,
-.wails-drag-bar a {
+
+[data-mac-desktop] .wails-drag-bar :is(
+  button, input, textarea, select, label, a, [contenteditable], [role="button"],
+  [role="tab"], [role="separator"], [data-window-no-drag]
+) {
   --wails-draggable: no-drag;
+}
+
+[data-mac-desktop] .wails-drag-bar :is(input, textarea, [contenteditable="true"]) {
+  -webkit-user-select: text;
+  user-select: text;
 }

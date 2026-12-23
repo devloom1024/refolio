@@ -26,6 +26,7 @@ import (
 	studio "github.com/devloom1024/refolio/studio"
 	"github.com/devloom1024/refolio/studio/internal/api"
 	"github.com/devloom1024/refolio/studio/internal/config"
+	"github.com/devloom1024/refolio/studio/internal/dockicon"
 	"github.com/devloom1024/refolio/studio/internal/server"
 )
 
@@ -94,7 +95,7 @@ func main() {
 	app = application.New(application.Options{
 		Name:        "Refolio",
 		Description: "Local-first multi-source content studio for curating and publishing offline rich documents.",
-		Icon:        appIconPNG,
+		Icon:        applicationIcon(),
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: false,
 		},
@@ -164,6 +165,9 @@ func main() {
 	srv.StartBackground()
 	log.Printf("Refolio Desktop v%s API listening on %s (data: %s)", cfg.Version, srv.BaseURL(), cfg.DataDir)
 
+	// Keep the native traffic lights within the 80px navigation rail.
+	titleBar := application.MacTitleBarHiddenInset
+	titleBar.ToolbarStyle = application.MacToolbarStyleUnifiedCompact
 	mainWindow = app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:      "main",
 		Title:     "Refolio",
@@ -173,9 +177,11 @@ func main() {
 		MinHeight: 640,
 		URL:       "/",
 		Mac: application.MacWindow{
-			TitleBar: application.MacTitleBarHiddenInset,
+			TitleBar: titleBar,
 		},
 	})
+
+	configureWindowAppearance(app, mainWindow)
 
 	// Hide window to tray on close so background local API stays reachable.
 	var quitting bool
@@ -244,6 +250,24 @@ func singleInstanceUniqueID(dataDir string) string {
 	}
 	sum := sha256.Sum256([]byte(cleaned))
 	return fmt.Sprintf("%s.%s", desktopBundleID, hex.EncodeToString(sum[:6]))
+}
+
+func applicationIcon() []byte {
+	if runtime.GOOS != "darwin" {
+		return appIconPNG
+	}
+	// Leave the bundle's multi-resolution icon in place. Supplying a PNG
+	// makes Wails override it with NSApplication.setApplicationIconImage.
+	if exe, err := os.Executable(); err == nil && strings.HasSuffix(filepath.Dir(exe), ".app/Contents/MacOS") {
+		return nil
+	}
+	// Standalone binaries (including go run) have no Info.plist or icon.icns.
+	icon, err := dockicon.Pad(appIconPNG)
+	if err != nil {
+		log.Printf("prepare Dock icon: %v", err)
+		return appIconPNG
+	}
+	return icon
 }
 
 func setupDesktopLogger(dataDir string, verbose bool) *os.File {

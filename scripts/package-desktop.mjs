@@ -83,8 +83,10 @@ function buildIcns(sourcePng, outputIcns) {
   ];
 
   try {
+    const dockPng = path.join(tmpDir, "dock.png");
+    run("go", ["run", "./build/darwin", sourcePng, dockPng], { cwd: studioDir });
     for (const [filename, size] of sizes) {
-      execFileSync("sips", ["-z", String(size), String(size), sourcePng, "--out", path.join(iconsetDir, filename)], {
+      execFileSync("sips", ["-z", String(size), String(size), dockPng, "--out", path.join(iconsetDir, filename)], {
         stdio: "ignore"
       });
     }
@@ -114,11 +116,8 @@ function packageMacOS(version, ldflags) {
   const plist = plistTemplate.replaceAll("{{VERSION}}", version);
   fs.writeFileSync(path.join(contentsDir, "Info.plist"), plist, "utf8");
 
-  // Generate icon.icns from studio/build/appicon.png
-  const sourcePng = path.join(buildAssetsDir, "appicon.png");
-  if (fs.existsSync(sourcePng)) {
-    buildIcns(sourcePng, path.join(resourcesDir, "icon.icns"));
-  }
+  // The packaged app uses this icon both before and after Wails starts.
+  buildIcns(path.join(buildAssetsDir, "appicon.png"), path.join(resourcesDir, "icon.icns"));
 
   // Ad-hoc sign so Apple Silicon LaunchServices / Gatekeeper launches cleanly without Terminal
   try {

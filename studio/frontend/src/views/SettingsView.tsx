@@ -30,7 +30,6 @@ import { pruneUnusedAssets, reindexWorkspace } from "../storage/studio-db";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 
 type SettingsViewProps = {
-  macDesktop: boolean;
   backendMode: StudioBackendMode;
   studioHealth: StudioHealthInfo | null;
   workspaceDir?: string;
@@ -58,7 +57,6 @@ const MODE_LABELS: Record<StudioBackendMode, { title: string; desc: string }> = 
 };
 
 export function SettingsView({
-  macDesktop,
   backendMode,
   studioHealth,
   workspaceDir,
@@ -168,7 +166,7 @@ export function SettingsView({
     <div className="studio-settings flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
       <div className="studio-settings-layout flex min-h-0 flex-1 overflow-hidden">
         <aside className="studio-settings-sidebar flex shrink-0 flex-col gap-4 bg-sidebar/50 px-2.5 pb-3">
-          <header className={cn("wails-drag-bar pt-6 pe-2.5", macDesktop ? "ps-6" : "ps-2.5")}>
+          <header className="wails-drag-bar px-2.5 pt-6">
             <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">设置</h1>
           </header>
           <nav aria-label="设置分类" className="studio-settings-nav flex flex-wrap gap-1">
@@ -197,11 +195,12 @@ export function SettingsView({
           </nav>
         </aside>
 
-        <div ref={detailRef} className="studio-scroll-region min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-6 sm:px-8">
+        <div ref={detailRef} className="studio-scroll-region min-h-0 min-w-0 flex-1 overflow-y-auto px-4 pb-6 sm:px-8">
+          <div aria-hidden="true" className="wails-drag-bar -mx-4 h-6 sm:-mx-8" />
           <div className="mx-auto max-w-(--studio-form-width) text-sm">
             {activeSection === "appearance" && (
               <section aria-labelledby="settings-appearance-heading" className="flex flex-col gap-5">
-                <header>
+                <header className="wails-drag-bar">
                   <h2 id="settings-appearance-heading" className="text-xl font-semibold tracking-tight sm:text-2xl">
                     外观与主题
                   </h2>
@@ -244,7 +243,7 @@ export function SettingsView({
 
             {activeSection === "runtime" && (
               <section aria-labelledby="settings-runtime-heading" className="flex flex-col gap-5">
-                <header className="flex flex-wrap items-center justify-between gap-3">
+                <header className="wails-drag-bar flex flex-wrap items-center justify-between gap-3">
                   <h2 id="settings-runtime-heading" className="text-xl font-semibold tracking-tight sm:text-2xl">
                     运行环境
                   </h2>
@@ -325,7 +324,7 @@ export function SettingsView({
 
                 <section aria-labelledby="settings-pairing-heading" className="flex flex-col gap-4">
                   <header className="flex flex-col gap-1.5">
-                    <h2 id="settings-pairing-heading" className="text-xl font-semibold tracking-tight sm:text-2xl">
+                    <h2 id="settings-pairing-heading" className="wails-drag-bar text-xl font-semibold tracking-tight sm:text-2xl">
                       扩展配对
                     </h2>
                     <p className="text-sm text-muted-foreground">
@@ -370,7 +369,7 @@ export function SettingsView({
 
             {activeSection === "data" && (
               <section aria-labelledby="settings-data-heading" className="flex flex-col gap-5">
-                <h2 id="settings-data-heading" className="text-xl font-semibold tracking-tight sm:text-2xl">
+                <h2 id="settings-data-heading" className="wails-drag-bar text-xl font-semibold tracking-tight sm:text-2xl">
                   数据与备份
                 </h2>
 
@@ -456,7 +455,7 @@ export function SettingsView({
 
             {activeSection === "shortcuts" && (
               <section aria-labelledby="settings-shortcuts-heading" className="flex flex-col gap-5">
-                <h2 id="settings-shortcuts-heading" className="text-xl font-semibold tracking-tight sm:text-2xl">
+                <h2 id="settings-shortcuts-heading" className="wails-drag-bar text-xl font-semibold tracking-tight sm:text-2xl">
                   快捷键
                 </h2>
                 {[

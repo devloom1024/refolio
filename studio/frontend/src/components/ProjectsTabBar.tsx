@@ -13,7 +13,6 @@ import { cn } from "../lib/utils";
 import { StudioHeader } from "./StudioHeader";
 
 type ProjectsTabBarProps = {
-  macDesktop: boolean;
   activeTab: "all" | string;
   openProjects: StudioMdxProject[];
   rightSlot?: ReactNode;
@@ -25,7 +24,6 @@ type ProjectsTabBarProps = {
 };
 
 export function ProjectsTabBar({
-  macDesktop,
   activeTab,
   openProjects,
   rightSlot,
@@ -55,7 +53,7 @@ export function ProjectsTabBar({
   };
 
   return (
-    <StudioHeader macDesktop={macDesktop}>
+    <StudioHeader>
       <nav aria-label="项目标签页" className="flex min-w-0 items-center gap-2">
         <button
           type="button"
@@ -78,6 +76,7 @@ export function ProjectsTabBar({
             return (
               <div
                 key={proj.id}
+                data-window-no-drag=""
                 ref={isActive ? activeTabRef : undefined}
                 onMouseDown={(e) => {
                   if (e.button === 1) {

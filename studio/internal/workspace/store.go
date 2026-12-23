@@ -177,7 +177,7 @@ type Store struct {
 	index   *derivedIndex
 	watcher *workspaceWatcher
 
-	mu        sync.RWMutex
+	assets    assetMaintenance
 	subsMu    sync.RWMutex
 	nextSubID int
 	subs      map[int]func(WorkspaceEvent)
@@ -241,6 +241,7 @@ func Open(workspaceDir string) (*Store, error) {
 }
 
 func (s *Store) Close() error {
+	s.stopAssetCleanup()
 	var firstErr error
 	if s.watcher != nil {
 		if err := s.watcher.Close(); err != nil && firstErr == nil {
@@ -455,7 +456,7 @@ func (s *Store) WriteSiteConfig(cfg SiteConfig) (SiteConfig, error) {
 		return SiteConfig{}, err
 	}
 	_ = enc.Close()
-	if err := writeFileAtomic(filepath.Join(s.root, "refolio.yaml"), buf.Bytes(), 0o644); err != nil {
+	if err := s.writeContent(filepath.Join(s.root, "refolio.yaml"), buf.Bytes()); err != nil {
 		return SiteConfig{}, err
 	}
 	s.broadcast(WorkspaceEvent{Kind: "site-config", Paths: []string{"refolio.yaml"}, Timestamp: time.Now().UTC().Format(time.RFC3339Nano)})
@@ -473,7 +474,7 @@ func (s *Store) WriteSiteConfigYAML(raw string) (SiteConfig, error) {
 	if data != "" && !strings.HasSuffix(data, "\n") {
 		data += "\n"
 	}
-	if err := writeFileAtomic(filepath.Join(s.root, "refolio.yaml"), []byte(data), 0o644); err != nil {
+	if err := s.writeContent(filepath.Join(s.root, "refolio.yaml"), []byte(data)); err != nil {
 		return SiteConfig{}, err
 	}
 	s.broadcast(WorkspaceEvent{Kind: "site-config", Paths: []string{"refolio.yaml"}, Timestamp: time.Now().UTC().Format(time.RFC3339Nano)})
@@ -695,7 +696,7 @@ func (s *Store) SaveProjectConfig(slug string, cfg ProjectConfig) (ProjectDetail
 	}
 	_ = enc.Close()
 
-	if err := writeFileAtomic(filepath.Join(projectDir, "project.yaml"), buf.Bytes(), 0o644); err != nil {
+	if err := s.writeContent(filepath.Join(projectDir, "project.yaml"), buf.Bytes()); err != nil {
 		return ProjectDetail{}, err
 	}
 	if s.watcher != nil {
@@ -714,7 +715,7 @@ func (s *Store) DeleteProject(slug string) error {
 	if _, err := os.Stat(projectDir); errors.Is(err, os.ErrNotExist) {
 		return ErrNotFound
 	}
-	if err := os.RemoveAll(projectDir); err != nil {
+	if err := s.removeContent(projectDir, true); err != nil {
 		return err
 	}
 	_ = s.SyncIndex()
@@ -766,7 +767,7 @@ func (s *Store) PutPage(projectSlug, pageSlug, rawMDX string) (PageDocument, err
 		return PageDocument{}, err
 	}
 	pagePath := filepath.Join(projectDir, pageSlug+".mdx")
-	if err := writeFileAtomic(pagePath, []byte(rawMDX), 0o644); err != nil {
+	if err := s.writeContent(pagePath, []byte(rawMDX)); err != nil {
 		return PageDocument{}, err
 	}
 	if s.watcher != nil {
@@ -789,7 +790,7 @@ func (s *Store) DeletePage(projectSlug, pageSlug string) error {
 		return err
 	}
 	pagePath := filepath.Join(s.root, "projects", projectSlug, pageSlug+".mdx")
-	if err := os.Remove(pagePath); err != nil {
+	if err := s.removeContent(pagePath, false); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return ErrNotFound
 		}
@@ -853,7 +854,7 @@ func (s *Store) PutWidget(projectSlug, widgetID string, payload json.RawMessage)
 	if err := os.MkdirAll(widgetsDir, 0o755); err != nil {
 		return err
 	}
-	if err := writeFileAtomic(filepath.Join(widgetsDir, name), pretty.Bytes(), 0o644); err != nil {
+	if err := s.writeContent(filepath.Join(widgetsDir, name), pretty.Bytes()); err != nil {
 		return err
 	}
 	if s.watcher != nil {
@@ -876,7 +877,7 @@ func (s *Store) DeleteWidget(projectSlug, widgetID string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(filepath.Join(s.root, "projects", projectSlug, "widgets", name)); err != nil {
+	if err := s.removeContent(filepath.Join(s.root, "projects", projectSlug, "widgets", name), false); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return ErrNotFound
 		}
@@ -948,7 +949,7 @@ func (s *Store) UpsertSources(payloads []json.RawMessage) ([]string, error) {
 			return nil, err
 		}
 		dst := filepath.Join(s.root, "sources", id+".json")
-		if err := writeFileAtomic(dst, normalized, 0o644); err != nil {
+		if err := s.writeContent(dst, normalized); err != nil {
 			return nil, err
 		}
 		ids = append(ids, id)
@@ -996,7 +997,7 @@ func (s *Store) DeleteSource(id string) error {
 	if err := ValidateSafeID(id); err != nil {
 		return err
 	}
-	if err := os.Remove(filepath.Join(s.root, "sources", id+".json")); err != nil {
+	if err := s.removeContent(filepath.Join(s.root, "sources", id+".json"), false); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return ErrNotFound
 		}
@@ -1035,6 +1036,8 @@ func (s *Store) PutAsset(expectedHash, mimeType string, r io.Reader, maxBytes in
 	}
 
 	filename := CanonicalAssetFilename(actualHash, mimeType, "")
+	s.assets.mu.Lock()
+	defer s.assets.mu.Unlock()
 	dstPath := filepath.Join(s.root, "assets", filename)
 	if _, err := os.Stat(dstPath); errors.Is(err, os.ErrNotExist) {
 		if err := writeFileAtomic(dstPath, data, 0o644); err != nil {
@@ -1042,6 +1045,7 @@ func (s *Store) PutAsset(expectedHash, mimeType string, r io.Reader, maxBytes in
 		}
 	}
 
+	s.assets.reserve(filename[:16])
 	return AssetInfo{
 		Hash:     actualHash,
 		Filename: filename,
@@ -1121,7 +1125,10 @@ func (s *Store) HasAssets(hashes []string) map[string]bool {
 	return out
 }
 
-func (s *Store) GCAssets(dryRun bool) (GCResult, error) {
+func (s *Store) GCAssets(dryRun bool) (result GCResult, err error) {
+	defer func() { s.notifyAssetCleanup(result) }()
+	s.assets.mu.Lock()
+	defer s.assets.mu.Unlock()
 	if err := s.SyncIndex(); err != nil {
 		return GCResult{}, err
 	}
@@ -1129,6 +1136,18 @@ func (s *Store) GCAssets(dryRun bool) (GCResult, error) {
 	if err != nil {
 		return GCResult{}, err
 	}
+	return s.collectAssets(dryRun, len(referenced), func(name string) bool {
+		return !referenced["assets/"+name]
+	})
+}
+
+func (s *Store) notifyAssetCleanup(result GCResult) {
+	if len(result.DeletedAssets) > 0 {
+		s.broadcast(WorkspaceEvent{Kind: "gc", Paths: result.DeletedAssets, Timestamp: time.Now().UTC().Format(time.RFC3339Nano)})
+	}
+}
+
+func (s *Store) collectAssets(dryRun bool, referencedCount int, eligible func(string) bool) (GCResult, error) {
 	assetsDir := filepath.Join(s.root, "assets")
 	entries, err := os.ReadDir(assetsDir)
 	if err != nil {
@@ -1140,12 +1159,12 @@ func (s *Store) GCAssets(dryRun bool) (GCResult, error) {
 	var deleted []string
 
 	for _, entry := range entries {
-		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+		if !entry.Type().IsRegular() || strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
 		rel := "assets/" + entry.Name()
 		allAssets = append(allAssets, rel)
-		if !referenced[rel] {
+		if eligible(entry.Name()) {
 			orphaned = append(orphaned, rel)
 			if !dryRun {
 				if err := os.Remove(filepath.Join(assetsDir, entry.Name())); err == nil {
@@ -1157,13 +1176,9 @@ func (s *Store) GCAssets(dryRun bool) (GCResult, error) {
 	sort.Strings(orphaned)
 	sort.Strings(deleted)
 
-	if len(deleted) > 0 {
-		s.broadcast(WorkspaceEvent{Kind: "gc", Paths: deleted, Timestamp: time.Now().UTC().Format(time.RFC3339Nano)})
-	}
-
 	return GCResult{
 		TotalAssets:     len(allAssets),
-		ReferencedCount: len(referenced),
+		ReferencedCount: referencedCount,
 		OrphanedAssets:  orphaned,
 		DeletedAssets:   deleted,
 	}, nil

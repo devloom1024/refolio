@@ -16,7 +16,8 @@ import { QuickInitModal } from "./components/QuickInitModal";
 import { WorkspaceSwitcherModal } from "./components/WorkspaceSwitcherModal";
 import { countWorkspaceProjectPages } from "./lib/workspace-project";
 import { getRouteDocumentTitle, useStudioRoute, type StudioRoute } from "./router";
-import { isMacDesktop, useStudioStore } from "./state/useStudioStore";
+import { isMacDesktop } from "./lib/desktop-window";
+import { useStudioStore } from "./state/useStudioStore";
 import { isDesktopRuntime, openExternalUrl } from "./storage/studio-db";
 import { EditorView } from "./views/EditorView";
 import { ProjectsView } from "./views/ProjectsView";
@@ -129,6 +130,7 @@ export function App() {
     <TooltipProvider delay={350}>
       <style>{`@layer content-preview {\n${DIL_CONTENT_CSS}\n${CONTENT_BLOCK_CSS}\n${SITE_PROSE_CSS}\n}`}</style>
       <div
+        data-mac-desktop={macDesktop || undefined}
         className="studio-window relative flex h-screen w-full overflow-hidden bg-sidebar text-foreground"
         onDragOver={(e) => {
           const isFiles = Array.from(e.dataTransfer?.types || []).includes("Files");
@@ -171,7 +173,6 @@ export function App() {
           }}
         />
 
-        {/* Constant 56px Left Rail (never expands/collapses across any view) */}
         <AppShellNav
           route={route}
           macDesktop={macDesktop}
@@ -191,7 +192,6 @@ export function App() {
           {/* Projects Domain Top Multi-Project Tab Bar (All Projects + Open Project Tabs) */}
           {(route.view === "projects" || route.view === "editor") && (
             <ProjectsTabBar
-              macDesktop={macDesktop}
               activeTab={route.view === "editor" ? route.projectId : "all"}
               openProjects={store.openProjects}
               rightSlot={store.backendMode !== "remote" && store.backendMode !== "memory" ? (
@@ -307,7 +307,6 @@ export function App() {
           {route.view === "create-project" && (
             <ProjectDetailsView
               key={JSON.stringify(route.sourceIds || [])}
-              macDesktop={macDesktop}
               sources={store.sourcesList}
               sourceIds={route.sourceIds}
               onSave={store.handleCreateProject}
@@ -320,7 +319,6 @@ export function App() {
           {detailsProject && (
             <ProjectDetailsView
               key={detailsProject.id}
-              macDesktop={macDesktop}
               project={detailsProject}
               sources={store.sourcesList}
               onSave={async (details) => {
@@ -333,7 +331,6 @@ export function App() {
 
           {sourcesRoute && (
             <SourcesView
-              macDesktop={macDesktop}
               visible={route.view === "sources"}
               sources={store.sourcesList}
               selectedSourceId={sourcesRoute.sourceId}
@@ -395,7 +392,6 @@ export function App() {
 
           {route.view === "site" && (
             <SiteView
-              macDesktop={macDesktop}
               loadStatus={store.snapshotStatus === "ready" ? store.siteLoadStatus : store.snapshotStatus}
               onRetryLoad={store.snapshotStatus === "ready" ? store.refreshSiteState : () => store.refreshSnapshot()}
               projects={store.projects}
@@ -412,7 +408,6 @@ export function App() {
 
           {route.view === "settings" && (
             <SettingsView
-              macDesktop={macDesktop}
               backendMode={store.backendMode}
               studioHealth={store.studioHealth}
               workspaceDir={store.workspaceDir}

@@ -1077,7 +1077,7 @@ func (h *Handler) handleCheckAssets(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON")
 		return
 	}
-	existsMap := h.Workspace().HasAssets(body.Hashes)
+	existsMap := h.Workspace().ReserveExistingAssets(body.Hashes)
 	missing := make([]string, 0)
 	existing := make([]string, 0)
 	for _, hash := range body.Hashes {
@@ -1238,6 +1238,7 @@ func (h *Handler) handleSetLastActiveProject(w http.ResponseWriter, r *http.Requ
 func (h *Handler) handleExportZip(w http.ResponseWriter, r *http.Request) {
 	h.assetMaintenance.RLock()
 	defer h.assetMaintenance.RUnlock()
+	defer h.Workspace().HoldAssets()()
 
 	var req exportzip.PackRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<20)).Decode(&req); err != nil {
@@ -1271,6 +1272,7 @@ func (h *Handler) handleGetSiteStatus(w http.ResponseWriter, _ *http.Request) {
 func (h *Handler) handlePublishSite(w http.ResponseWriter, r *http.Request) {
 	h.assetMaintenance.RLock()
 	defer h.assetMaintenance.RUnlock()
+	defer h.Workspace().HoldAssets()()
 
 	var req sitepublish.PublishRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 128<<20)).Decode(&req); err != nil {

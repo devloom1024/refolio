@@ -1,3 +1,5 @@
+import { syncWindowAppearance } from "./desktop-window";
+
 export type StudioColorScheme = "system" | "light" | "dark";
 
 const STORAGE_KEY = "refolio-studio-color-scheme";
@@ -21,6 +23,7 @@ export function applyColorScheme(scheme: StudioColorScheme, persist = true): voi
   if (meta) {
     meta.content = scheme === "system" ? "light dark" : scheme;
   }
+  syncWindowAppearance(scheme);
   if (!persist) return;
   try {
     if (scheme === "system") {
