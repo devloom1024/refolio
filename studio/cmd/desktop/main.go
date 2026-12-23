@@ -164,6 +164,9 @@ func main() {
 	srv.StartBackground()
 	log.Printf("Refolio Desktop v%s API listening on %s (data: %s)", cfg.Version, srv.BaseURL(), cfg.DataDir)
 
+	// Keep the native traffic lights within the 80px navigation rail.
+	titleBar := application.MacTitleBarHiddenInset
+	titleBar.ToolbarStyle = application.MacToolbarStyleUnifiedCompact
 	mainWindow = app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:      "main",
 		Title:     "Refolio",
@@ -173,9 +176,11 @@ func main() {
 		MinHeight: 640,
 		URL:       "/",
 		Mac: application.MacWindow{
-			TitleBar: application.MacTitleBarHiddenInset,
+			TitleBar: titleBar,
 		},
 	})
+
+	configureWindowAppearance(app, mainWindow)
 
 	// Hide window to tray on close so background local API stays reachable.
 	var quitting bool

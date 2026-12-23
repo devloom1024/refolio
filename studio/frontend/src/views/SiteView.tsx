@@ -25,7 +25,6 @@ type SitePanel = "catalog" | "settings" | "preview";
 type SiteAction = "save" | "publish" | "zip";
 
 type SiteViewProps = {
-  macDesktop: boolean;
   loadStatus: StudioSnapshotStatus;
   onRetryLoad: () => Promise<void>;
   projects: StudioMdxProject[];
@@ -62,7 +61,7 @@ export function SiteView({ loadStatus, onRetryLoad, ...props }: SiteViewProps) {
   if (loadStatus === "ready") return <SiteEditor {...props} />;
   return (
     <div className="studio-site flex min-h-0 flex-1 flex-col bg-background">
-      <header className={cn("studio-site-header px-5 py-3.5", props.macDesktop && "pt-8")}>
+      <header className="studio-site-header wails-drag-bar px-5 py-3.5">
         <h1 className="text-xl font-semibold tracking-tight">站点与发布</h1>
       </header>
       {loadStatus === "loading" ? (
@@ -88,7 +87,7 @@ export function SiteView({ loadStatus, onRetryLoad, ...props }: SiteViewProps) {
 }
 
 function SiteEditor({
-  macDesktop, projects, sources, initialConfig, publishStatus, backendMode,
+  projects, sources, initialConfig, publishStatus, backendMode,
   onSaveConfig, onPublish, onDownloadZip, onOpenProject
 }: Omit<SiteViewProps, "loadStatus" | "onRetryLoad">) {
   const [config, setConfig] = useState(initialConfig);
@@ -166,7 +165,7 @@ function SiteEditor({
 
   return (
     <div ref={ref} className="studio-site flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
-      <header className={cn("studio-site-header wails-drag-bar px-5 py-3.5", macDesktop && "pt-8")}>
+      <header className="studio-site-header wails-drag-bar px-5 py-3.5">
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <h1 className="text-xl font-semibold tracking-tight">站点与发布</h1>
           <span className="text-xs text-muted-foreground" role="status">

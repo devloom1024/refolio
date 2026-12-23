@@ -111,11 +111,6 @@ export function formatImportFailureSummary(succeeded: number, failedCount: numbe
     : `已导入 ${succeeded} 个文件，${failedCount} 个失败`;
 }
 
-export function isMacDesktop(): boolean {
-  if (typeof navigator === "undefined") return false;
-  return getStudioBackendMode() === "desktop" && /Mac|Darwin/i.test(navigator.platform || navigator.userAgent || "");
-}
-
 export function useStudioStore(
   route: StudioRoute,
   navigate: (next: StudioRoute, options?: { replace?: boolean }) => void

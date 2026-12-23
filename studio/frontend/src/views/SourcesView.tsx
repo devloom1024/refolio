@@ -27,7 +27,6 @@ import { cn } from "../lib/utils";
 import type { ImportProgress, ImportReport, StudioSnapshotStatus } from "../state/useStudioStore";
 
 type SourcesViewProps = {
-  macDesktop: boolean;
   visible: boolean;
   sources: SourceConversation[];
   selectedSourceId?: string;
@@ -118,7 +117,6 @@ function SourceMessageSkeleton() {
 }
 
 export function SourcesView({
-  macDesktop,
   visible,
   sources,
   selectedSourceId,
@@ -247,9 +245,10 @@ export function SourcesView({
         <span className="sr-only" role="status">{loadingLibrary ? "正在加载素材库" : "正在加载会话正文"}</span>
       )}
       {sources.length === 0 && !loadingLibrary ? (
-        <div className="studio-scroll-region min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-7">
+        <div className="studio-scroll-region min-h-0 flex-1 overflow-y-auto px-4 pb-6 sm:px-7">
+          <div aria-hidden="true" className="wails-drag-bar -mx-4 h-6 sm:-mx-7" />
           <div className="mx-auto flex max-w-(--studio-page-width) flex-col gap-6">
-            <header className={cn("wails-drag-bar flex flex-wrap items-center justify-between gap-3", macDesktop && "ps-5")}>
+            <header className="wails-drag-bar flex flex-wrap items-center justify-between gap-3">
               <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">素材库</h1>
             </header>
             {importStatus || (snapshotStatus === "error" ? (
@@ -278,10 +277,7 @@ export function SourcesView({
             className="studio-source-list relative flex h-full shrink-0 flex-col border-e border-(--studio-chrome-border) bg-sidebar/50"
             style={workspaceWidth ? { "--studio-source-list-width": `${listWidth}px` } as CSSProperties : undefined}
           >
-            <header className={cn(
-              "wails-drag-bar studio-scroll-header flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-2 px-2 pt-6 pb-4",
-              macDesktop && "ps-9"
-            )}>
+            <header className="wails-drag-bar studio-scroll-header flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-2 px-2 pt-6 pb-4">
               <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">素材库</h1>
               <div className="flex shrink-0 items-center gap-1">
                 <Tooltip>
@@ -394,8 +390,9 @@ export function SourcesView({
             ref={readerRef}
             aria-label="素材会话详情"
             aria-busy={loadingLibrary || loadingReader || undefined}
-            className="studio-source-reader studio-scroll-region min-h-0 min-w-0 flex-1 overflow-y-auto bg-background px-4 py-6 sm:px-7"
+            className="studio-source-reader studio-scroll-region min-h-0 min-w-0 flex-1 overflow-y-auto bg-background px-4 pb-6 sm:px-7"
           >
+            <div aria-hidden="true" className="wails-drag-bar -mx-4 h-6 sm:-mx-7" />
             {importStatus && <div className="studio-source-reader-import">{importStatus}</div>}
             {loadingLibrary && (
               <div aria-hidden="true" className="mx-auto flex max-w-(--studio-reading-width) flex-col gap-5">
@@ -412,7 +409,7 @@ export function SourcesView({
                 <header className="flex flex-col gap-4 border-b border-(--studio-chrome-border) pb-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="flex min-w-0 flex-[1_1_16rem] flex-col gap-2">
-                      <div className="flex min-w-0 items-start gap-2">
+                      <div className="wails-drag-bar flex min-w-0 items-start gap-2">
                         <Tooltip>
                           <TooltipTrigger render={
                             <Button
