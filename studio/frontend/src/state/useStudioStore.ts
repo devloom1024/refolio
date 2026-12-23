@@ -158,8 +158,12 @@ export function useStudioStore(
   const sourcesRef = useRef(sourcesMap);
   const projectsRef = useRef<StudioMdxProject[]>([]);
   const openProjectIdsRef = useRef<string[]>([]);
-  const dirtyPageKeys = useRef<Set<string>>(new Set());
-  const pageSaveTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const pageSaves = useRef(new Map<string, {
+    timer: ReturnType<typeof setTimeout>;
+    inFlight?: Promise<boolean>;
+    running?: Promise<boolean>;
+    flush: () => Promise<boolean>;
+  }>());
   const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useLayoutEffect(() => {
@@ -187,7 +191,7 @@ export function useStudioStore(
 
   useEffect(() => () => {
     if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
-    for (const t of pageSaveTimers.current.values()) clearTimeout(t);
+    for (const save of pageSaves.current.values()) clearTimeout(save.timer);
   }, []);
 
   const sourcesList = useMemo(
@@ -233,7 +237,7 @@ export function useStudioStore(
 
       // Preserve any locally dirty (unsaved) MDX page buffers during live fsnotify refreshes
       setProjects((prev) => {
-        if (dirtyPageKeys.current.size === 0) return snap.projects;
+        if (pageSaves.current.size === 0) return snap.projects;
         const prevById = new Map(prev.map((p) => [p.id, p]));
         return snap.projects.map((incoming) => {
           const local = prevById.get(incoming.id);
@@ -243,7 +247,7 @@ export function useStudioStore(
             sections: incoming.sections.map((sec) => ({
               ...sec,
               pages: sec.pages.map((p) => {
-                if (!dirtyPageKeys.current.has(`${incoming.id}/${p.slug}`)) return p;
+                if (!pageSaves.current.has(`${incoming.id}/${p.slug}`)) return p;
                 return findWorkspacePage(local, p.slug)?.page || p;
               })
             }))
@@ -360,25 +364,61 @@ export function useStudioStore(
 
   const schedulePageSave = useCallback((projectSlug: string, pageSlug: string, rawMdx: string) => {
     const key = `${projectSlug}/${pageSlug}`;
-    dirtyPageKeys.current.add(key);
+    const previous = pageSaves.current.get(key);
+    if (previous) clearTimeout(previous.timer);
+    const inFlight = previous?.running ?? previous?.inFlight;
     setSaveState("saving");
 
-    const prevTimer = pageSaveTimers.current.get(key);
-    if (prevTimer) clearTimeout(prevTimer);
-
-    const timer = setTimeout(async () => {
-      pageSaveTimers.current.delete(key);
+    const write = async () => {
+      await inFlight;
+      if (pageSaves.current.get(key) !== save) return true;
       try {
         await saveWorkspacePage(projectSlug, pageSlug, rawMdx);
-        dirtyPageKeys.current.delete(key);
-        setSaveState("saved");
-        setLastSavedAt(new Date());
+        if (pageSaves.current.get(key) === save) {
+          pageSaves.current.delete(key);
+          setSaveState("saved");
+          setLastSavedAt(new Date());
+        }
+        return true;
       } catch (err) {
         setSaveState("error");
         setError(err instanceof Error ? err.message : "保存 MDX 页面失败");
+        save.running = undefined;
+        return false;
       }
-    }, 350);
-    pageSaveTimers.current.set(key, timer);
+    };
+    const save = {
+      timer: setTimeout(() => void save.flush(), 350),
+      inFlight,
+      running: undefined as Promise<boolean> | undefined,
+      flush(): Promise<boolean> {
+        clearTimeout(save.timer);
+        return save.running ??= write();
+      }
+    };
+    pageSaves.current.set(key, save);
+  }, []);
+
+  // Persist surviving references before deletion. A queued save for a removed
+  // page must never recreate it after DELETE, even if a PUT is already running.
+  const prepareForDeletion = useCallback(async (projectSlug?: string, pages?: string[]) => {
+    if (!pageSaves.current.size) return true;
+    const removing = (key: string) => projectSlug && key.startsWith(`${projectSlug}/`) &&
+      (!pages || pages.includes(key.slice(projectSlug.length + 1)));
+    const surviving = [...pageSaves.current].filter(([key]) => !removing(key));
+    const saved = await Promise.all(surviving.map(([, save]) => save.flush()));
+    if (saved.includes(false)) return false;
+
+    const writes = [];
+    for (const [key, save] of pageSaves.current) {
+      if (!removing(key)) continue;
+      clearTimeout(save.timer);
+      pageSaves.current.delete(key);
+      writes.push(save.running ?? save.inFlight);
+    }
+    await Promise.all(writes);
+    if (!pageSaves.current.size) setSaveState("saved");
+    return true;
   }, []);
 
   const updateProjectInState = useCallback((
@@ -519,6 +559,7 @@ export function useStudioStore(
   }, [updateProjectInState]);
 
   const handleDeleteProject = useCallback(async (projectId: string) => {
+    if (!await prepareForDeletion(projectId)) return;
     setProjects((prev) => prev.filter((p) => p.id !== projectId));
     closeProjectTab(projectId);
     try {
@@ -527,7 +568,7 @@ export function useStudioStore(
     } catch (err) {
       setError(err instanceof Error ? err.message : "删除项目失败");
     }
-  }, [closeProjectTab, flashBanner]);
+  }, [closeProjectTab, flashBanner, prepareForDeletion]);
 
   // ---------- Editor Section / Page / MDX Actions ----------
 
@@ -556,15 +597,16 @@ export function useStudioStore(
     updateProjectInState(activeProject.id, (p) => reorderSectionsInWorkspaceProject(p, from, to));
   }, [activeProject, updateProjectInState]);
 
-  const handleDeleteSection = useCallback((secId: string) => {
+  const handleDeleteSection = useCallback(async (secId: string) => {
     if (!activeProject) return;
     const { project: next, deletedPageSlugs } = deleteSectionFromWorkspaceProject(activeProject, secId);
+    if (!await prepareForDeletion(activeProject.slug, deletedPageSlugs)) return;
     setProjects((prev) => prev.map((p) => (p.id === activeProject.id ? next : p)));
     void persistProjectConfig(next);
     for (const slug of deletedPageSlugs) {
       void deleteWorkspacePage(activeProject.slug, slug);
     }
-  }, [activeProject, persistProjectConfig]);
+  }, [activeProject, persistProjectConfig, prepareForDeletion]);
 
   const handleAddPage = useCallback((secId: string, afterPageSlug?: string) => {
     if (!activeProject) return;
@@ -604,12 +646,12 @@ export function useStudioStore(
     schedulePageSave(activeProject.slug, page.slug, page.rawMdx);
   }, [activeProject, schedulePageSave]);
 
-  const handleDeletePage = useCallback((pageSlug: string) => {
-    if (!activeProject) return;
+  const handleDeletePage = useCallback(async (pageSlug: string) => {
+    if (!activeProject || !await prepareForDeletion(activeProject.slug, [pageSlug])) return;
     const next = deletePageFromWorkspaceProject(activeProject, pageSlug);
     setProjects((prev) => prev.map((p) => (p.id === activeProject.id ? next : p)));
     void deleteWorkspacePage(activeProject.slug, pageSlug).then(() => persistProjectConfig(next));
-  }, [activeProject, persistProjectConfig]);
+  }, [activeProject, persistProjectConfig, prepareForDeletion]);
 
   const handleMovePage = useCallback((pageSlug: string, targetSecId: string, idx?: number) => {
     if (!activeProject) return;
@@ -804,6 +846,7 @@ export function useStudioStore(
   }, [handleFiles, importReport]);
 
   const handleDeleteSource = useCallback(async (sourceId: string) => {
+    if (!await prepareForDeletion()) return;
     const next = { ...sourcesRef.current };
     delete next[sourceId];
     replaceSources(next);
@@ -812,7 +855,7 @@ export function useStudioStore(
     } catch (err) {
       setError(err instanceof Error ? err.message : "删除素材失败");
     }
-  }, [replaceSources]);
+  }, [prepareForDeletion, replaceSources]);
 
   const handleExportSourcesPack = useCallback(async (targetIds?: string[]) => {
     const chosen = targetIds?.length
@@ -890,9 +933,8 @@ export function useStudioStore(
   // ---------- Workspace Switch & Git Quick Operations ----------
 
   const handleSwitchWorkspace = useCallback(async (req: SwitchWorkspaceRequest) => {
-    for (const timer of pageSaveTimers.current.values()) clearTimeout(timer);
-    pageSaveTimers.current.clear();
-    dirtyPageKeys.current.clear();
+    for (const save of pageSaves.current.values()) clearTimeout(save.timer);
+    pageSaves.current.clear();
 
     const switched = await switchWorkspace(req);
     setWorkspaceDir(switched.workspaceDir);
