@@ -305,3 +305,31 @@ func TestWorkspaceSwitchAndGitEndpoints(t *testing.T) {
 		t.Fatalf("expected initialized git repo, got %d %s", gitRec.Code, gitRec.Body.String())
 	}
 }
+
+func TestWorkspaceRequestFormats(t *testing.T) {
+	h, _, creds := newTestHandler(t, config.ModeLocal)
+	request := func(method, path string, body any, want int) {
+		t.Helper()
+		rec := doJSONReq(t, h, method, path, "rfl_local_test_token", body, nil)
+		if rec.Code != want {
+			t.Fatalf("%s %s: got %d, want %d: %s", method, path, rec.Code, want, rec.Body.String())
+		}
+	}
+	request(http.MethodGet, "/api/site/config", nil, http.StatusNotFound)
+	request(http.MethodPost, "/api/assets/prune", nil, http.StatusMethodNotAllowed)
+	request(http.MethodPost, "/api/sources", map[string]any{"source": map[string]string{"id": "old"}}, http.StatusBadRequest)
+
+	const site = "/api/workspace/site-config"
+	request(http.MethodPut, site, map[string]any{"config": map[string]string{"title": "New site"}}, http.StatusOK)
+	request(http.MethodPut, site, map[string]string{"title": "Old site"}, http.StatusBadRequest)
+	if cfg, _, err := h.Workspace().ReadSiteConfig(); err != nil || cfg.Title != "New site" {
+		t.Fatalf("unexpected site config: %+v, %v", cfg, err)
+	}
+	const recent = "/api/state/last-active-project"
+	request(http.MethodPut, recent, map[string]string{"slug": "intro"}, http.StatusOK)
+	request(http.MethodPut, recent, map[string]string{"projectId": "old"}, http.StatusBadRequest)
+	if got := creds.GetLastActiveProject(); got != "intro" {
+		t.Fatalf("unexpected last project: %q", got)
+	}
+	request(http.MethodPut, recent, map[string]string{"slug": ""}, http.StatusOK)
+}

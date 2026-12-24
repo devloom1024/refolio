@@ -508,7 +508,7 @@ export function App() {
             <div className="rounded-2xl border-2 border-dashed border-primary bg-card px-10 py-8 text-center shadow-xl">
               <Upload className="mx-auto size-8 text-primary" aria-hidden="true" />
               <p className="mt-3 text-sm font-semibold text-foreground">松开导入会话源包或项目工程</p>
-              <p className="mt-1 text-xs text-muted-foreground">支持多个 -source.zip / -mdx.zip / -html.zip / .json 同时拖入</p>
+              <p className="mt-1 text-xs text-muted-foreground">可同时拖入多个项目包、素材包（-source.zip）或会话 JSON 文件</p>
             </div>
           </div>
         )}

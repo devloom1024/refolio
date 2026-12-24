@@ -93,8 +93,7 @@ Go SQLite（`studio/internal/db/db.go`）在 `sources` 表增量迁移增加 `pr
    - `types.ts`：定义 `BrowserCaptureAdapter` 接口：
      - `id: string`、`name: string`、`provider: SourceProvider`
      - `match(url: string): PageResult`
-     - `readPage(document: Document, url: string, options): Promise<{ parsed: ParseResult; response: PageResponse }>`
-     - `readPageSync(document: Document, url: string): { parsed: ParseResult; response: PageResponse }`
+     - `readPageAsync(document: Document, url: string, options): Promise<{ parsed: ParseResult; response: PageResponse }>`
      - `fetchByUrl?(url: string, fetchImpl?: FetchLike): Promise<FetchByUrlResult>`
      - `observePage(document: Document, getUrl: () => string, publish: (snapshot: PageResponse) => void, fetchImpl?: FetchLike): () => void`
      - `clearCache(): void`
@@ -159,7 +158,7 @@ site-dist/
 
 ### 5.2 Go 后端发布与双端路由隔离
 1. **发布与配置 API（需鉴权）**：
-   - `GET /api/site/config`、`PUT /api/site/config`：读取/保存站点配置。
+   - `GET /api/workspace/site-config`、`PUT /api/workspace/site-config`：读取/保存站点配置。
    - `GET /api/site/status`：返回当前已发布站点的发布时间、文件数、访问路径。
    - `POST /api/site/publish`：接收管理端编译出的文本文件与 `assetRefs`，校验路径安全（防止目录穿越），结合 `dataDir/blobs/` 零拷贝写入临时目录后原子替换 `dataDir/published/`，返回访问入口与统计信息。
 2. **双端路由策略（`studio/internal/server/server.go`）**：

@@ -6,14 +6,11 @@ import {
   type ExportBundle,
   type ExportFormat,
   type ExportSettings,
-  type SourceConversation,
-  type StudioProject
+  type SourceConversation
 } from "@core/contracts";
 import { buildExportFilename } from "@core/export";
 import { parseMdxPage } from "@core/mdx-document";
-import { collectAssetsForProject } from "@core/project";
 import {
-  createProjectExportBundle,
   createSourcesOnlyBundle,
   packBundleBytes
 } from "@core/project-export";
@@ -21,7 +18,7 @@ import { resolveWorkspaceAssetPath, serializeProjectConfigYaml } from "@core/wor
 import { buildWorkspaceSite } from "@site/workspace-builder";
 import { toWorkspaceLoadedProject, toWorkspaceProjectConfig, type StudioMdxProject } from "../lib/workspace-project";
 import {
-  getStudioApiBaseUrl,
+  loadSitePreviewAsset,
   getStudioAuthToken,
   getStudioBackendMode,
   packZipOnBackend,
@@ -87,85 +84,6 @@ function toBackendZipRequest(
 
 function hasDiskBackedAssets(assets: ExportAsset[]): boolean {
   return assets.some((a) => Boolean(a.assetHash && a.content == null));
-}
-
-export function exportProject(
-  project: StudioProject,
-  sources: Record<string, SourceConversation>,
-  format: ExportFormat,
-  settings: ExportSettings = DEFAULT_EXPORT_SETTINGS
-): StudioExportOutput {
-  const bundle = createProjectExportBundle(project, sources, format, settings);
-
-  if (format === "markdown" && settings.splitMode === "single" && bundle.files.length === 1) {
-    const content = typeof bundle.files[0]!.content === "string" ? bundle.files[0]!.content : "";
-    return {
-      filename: buildExportFilename({ documentTitle: project.title, format: "markdown", splitMode: "single" }),
-      mime: "text/markdown;charset=utf-8",
-      blob: new Blob([content], { type: "text/markdown;charset=utf-8" })
-    };
-  }
-
-  const zipBytes = packBundleBytes(bundle);
-  return {
-    filename: buildExportFilename({
-      documentTitle: project.title,
-      format,
-      splitMode: settings.splitMode,
-      selectedMessages: bundle.files.length >= 2 ? [{ id: "1" }, { id: "2" }] as never : undefined
-    }),
-    mime: "application/zip",
-    blob: new Blob([zipBytes as unknown as BlobPart], { type: "application/zip" })
-  };
-}
-
-export async function exportProjectAsync(
-  project: StudioProject,
-  sources: Record<string, SourceConversation>,
-  format: ExportFormat,
-  settings: ExportSettings = DEFAULT_EXPORT_SETTINGS
-): Promise<StudioExportOutput> {
-  const bundle = createProjectExportBundle(project, sources, format, settings);
-
-  if (format === "markdown" && settings.splitMode === "single" && bundle.files.length === 1) {
-    const content = typeof bundle.files[0]!.content === "string" ? bundle.files[0]!.content : "";
-    return {
-      filename: buildExportFilename({ documentTitle: project.title, format: "markdown", splitMode: "single" }),
-      mime: "text/markdown;charset=utf-8",
-      blob: new Blob([content], { type: "text/markdown;charset=utf-8" })
-    };
-  }
-
-  const filename = buildExportFilename({
-    documentTitle: project.title,
-    format,
-    splitMode: settings.splitMode,
-    selectedMessages: bundle.files.length >= 2 ? [{ id: "1" }, { id: "2" }] as never : undefined
-  });
-
-  const projectAssets = collectAssetsForProject(project, sources);
-  if (getStudioBackendMode() !== "memory" && hasDiskBackedAssets(projectAssets)) {
-    const req = toBackendZipRequest(bundle, filename, collectDiskAssetRefsFromAssets(projectAssets));
-    const blob = await packZipOnBackend(req);
-    return { filename, mime: "application/zip", blob };
-  }
-
-  const zipBytes = packBundleBytes(bundle);
-  return {
-    filename,
-    mime: "application/zip",
-    blob: new Blob([zipBytes as unknown as BlobPart], { type: "application/zip" })
-  };
-}
-
-export function exportSourcesPack(sources: SourceConversation[], title = "Refolio 素材库"): StudioExportOutput {
-  const bundle = createSourcesOnlyBundle(sources, title);
-  const bytes = packBundleBytes(bundle);
-  return {
-    filename: buildExportFilename({ documentTitle: title, format: "source-package" }),
-    mime: "application/zip",
-    blob: new Blob([bytes as unknown as BlobPart], { type: "application/zip" })
-  };
 }
 
 export async function exportSourcesPackAsync(
@@ -301,7 +219,12 @@ export async function exportWorkspaceProjectAsync(
     return { filename, mime: "application/zip", blob };
   }
 
-  const zipBytes = zipSync(Object.fromEntries(files.map((f) => [f.path, strToU8(f.content)])));
+  const entries = Object.fromEntries(files.map((f) => [f.path, strToU8(f.content)]));
+  for (const { path, assetHash } of assetRefs) {
+    const blob = await loadSitePreviewAsset(assetHash);
+    entries[path] = new Uint8Array(await blob.arrayBuffer());
+  }
+  const zipBytes = zipSync(entries);
   return {
     filename,
     mime: "application/zip",
@@ -310,18 +233,11 @@ export async function exportWorkspaceProjectAsync(
 }
 
 export async function triggerStudioDownload(output: StudioExportOutput): Promise<void> {
-  if (typeof window !== "undefined" && typeof window.__STUDIO_NATIVE_SAVE__ === "function") {
-    const buf = new Uint8Array(await output.blob.arrayBuffer());
-    const handled = await window.__STUDIO_NATIVE_SAVE__(output.filename, buf);
-    if (handled) return;
-  }
-
   if (getStudioBackendMode() === "desktop" && typeof fetch !== "undefined") {
     try {
       const token = getStudioAuthToken();
-      const base = getStudioApiBaseUrl();
       const buf = new Uint8Array(await output.blob.arrayBuffer());
-      const res = await fetch(`${base}/api/desktop/save-file?filename=${encodeURIComponent(output.filename)}`, {
+      const res = await fetch(`/api/desktop/save-file?filename=${encodeURIComponent(output.filename)}`, {
         method: "POST",
         headers: {
           "Content-Type": output.mime || "application/octet-stream",

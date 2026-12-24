@@ -1,4 +1,4 @@
-import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
+import { strFromU8, strToU8, zipSync } from "fflate";
 import type {
   ConversationDocument,
   ExportAsset,
@@ -20,10 +20,8 @@ import { INTERACTIVE_HTML_RUNTIME_JS } from "./generated-html-runtime";
 import { MDX_RUNTIME_COMPONENTS_JS } from "./generated-mdx-runtime";
 import { isConversationDocument } from "./source-bundle";
 import {
-  collectAssetsForProject,
   collectAssetsForSources,
   createSourceConversation,
-  getProjectLogoAsset,
   materializePageDocument,
   materializeProjectDocument,
   materializeSectionDocument
@@ -40,16 +38,11 @@ type SerializedSourceEntry = {
 
 type SerializedStudioPackageManifest = {
   schemaVersion: 3;
-  packageKind: "sources" | "project";
+  packageKind: "sources";
   exportedAt: string;
-  project?: StudioProject;
   sourceEntries: SerializedSourceEntry[];
   assets: Array<Omit<ExportAsset, "content">>;
 };
-
-export type StudioImportResult =
-  | { kind: "project"; project: StudioProject; sources: SourceConversation[]; logoAsset?: ExportAsset }
-  | { kind: "sources"; sources: SourceConversation[] };
 
 function safeFileSegment(raw: string, maxLen = 64): string {
   return raw
@@ -89,43 +82,6 @@ function mimeForPath(path: string): string {
   if (lower.endsWith(".avif")) return "image/avif";
   return "application/octet-stream";
 }
-
-function kindForPath(path: string): ExportAsset["kind"] {
-  const lower = path.toLowerCase();
-  if (lower.endsWith(".svg")) return "svg";
-  if (/\.(png|jpe?g|webp|gif|avif)$/i.test(lower)) return "image";
-  if (/\.(woff2?|ttf|otf)$/i.test(lower)) return "font";
-  return "other";
-}
-
-function attachAssetsFromZip(declared: ExportAsset[], files: Record<string, Uint8Array>): ExportAsset[] {
-  const byPath = new Map<string, ExportAsset>();
-  for (const asset of declared) {
-    const norm = asset.localPath?.replace(/^\.\//, "");
-    if (norm) {
-      const content = files[norm];
-      byPath.set(norm, { ...asset, localPath: norm, ...(content ? { content } : {}) });
-    } else if (asset.id) {
-      byPath.set(asset.id, asset);
-    }
-  }
-  for (const [path, bytes] of Object.entries(files)) {
-    if (!path.startsWith("assets/") || path.endsWith("/") || path.startsWith("assets/widgets/")) continue;
-    if (byPath.has(path)) continue;
-    const id = path.replace(/^assets\/(?:images|svg)\//, "").replace(/\.[^.]+$/, "") || path;
-    byPath.set(path, {
-      id,
-      kind: kindForPath(path),
-      mime: mimeForPath(path),
-      localPath: path,
-      content: bytes,
-      status: "downloaded"
-    });
-  }
-  return Array.from(byPath.values());
-}
-
-// ---------- V3 Lossless Source / Project Package Pack & Unpack ----------
 
 export function createSourcesOnlyBundle(sources: SourceConversation[], title = "Refolio 素材包"): ExportBundle {
   const files: ExportBundle["files"] = [];
@@ -194,39 +150,6 @@ export function createSourcesOnlyBundle(sources: SourceConversation[], title = "
   return { entry: "workspace.json", files };
 }
 
-export function createProjectSourceBundle(
-  project: StudioProject,
-  allSources: Record<string, SourceConversation>
-): ExportBundle {
-  const projectAssets = collectAssetsForProject(project, allSources);
-  const baseBundle = createSourcesOnlyBundle([], project.title);
-  const manifestFile = baseBundle.files.find((file) => file.path === "workspace.json");
-  if (manifestFile && typeof manifestFile.content === "string") {
-    const manifest = JSON.parse(manifestFile.content) as SerializedStudioPackageManifest;
-    manifest.packageKind = "project";
-    manifest.project = {
-      ...project,
-      assets: stripAssetContent(projectAssets),
-      ...(project.logo ? { logo: { assetHash: project.logo.assetHash, mime: project.logo.mime } } : {})
-    };
-    manifest.assets = stripAssetContent(projectAssets);
-    manifestFile.content = JSON.stringify(manifest, null, 2);
-  }
-  const readme = baseBundle.files.find((file) => file.path === "README.md");
-  if (readme) readme.content = `# ${project.title}\n\n在 Refolio 中导入此项目包可继续编辑。`;
-
-  const writtenPaths = new Set(baseBundle.files.map((f) => f.path));
-  for (const asset of projectAssets) {
-    if (!asset.localPath || asset.content == null) continue;
-    const norm = asset.localPath.replace(/^\.\//, "");
-    if (writtenPaths.has(norm)) continue;
-    writtenPaths.add(norm);
-    baseBundle.files.push({ path: norm, mime: asset.mime || mimeForPath(norm), content: asset.content });
-  }
-
-  return baseBundle;
-}
-
 export function packBundleBytes(bundle: ExportBundle): Uint8Array {
   return zipSync(Object.fromEntries(bundle.files.map((file) => [
     file.path,
@@ -234,109 +157,28 @@ export function packBundleBytes(bundle: ExportBundle): Uint8Array {
   ])));
 }
 
-export function parseAnyZipToStudioImport(
-  zipBytes: Uint8Array,
-  fallbackTitle?: string
-): StudioImportResult {
-  const files = unzipSync(zipBytes);
-
-  if (files["workspace.json"]) {
-    const raw = JSON.parse(strFromU8(files["workspace.json"])) as Record<string, unknown>;
-    if (raw.schemaVersion === 3 && Array.isArray(raw.sourceEntries)) {
-      const manifest = raw as unknown as SerializedStudioPackageManifest;
-      const allAssets = attachAssetsFromZip((manifest.assets || []) as ExportAsset[], files);
-      const assetByPath = new Map(allAssets.filter((a) => a.localPath).map((a) => [a.localPath!, a]));
-      const projectLogoPath = getProjectLogoAsset(manifest.project?.logo)?.localPath;
-      const sourceAssets = projectLogoPath ? allAssets.filter((asset) => asset.localPath !== projectLogoPath) : allAssets;
-
-      const sources: SourceConversation[] = [];
-      for (const entry of manifest.sourceEntries) {
-        const bytes = files[entry.file.replace(/^\.\//, "")];
-        if (!bytes) continue;
-        const conv = JSON.parse(strFromU8(bytes)) as ConversationDocument;
-        if (!isConversationDocument(conv)) continue;
-        const hydratedAssets = (conv.assets || []).map((a) => {
-          const norm = a.localPath?.replace(/^\.\//, "");
-          return norm && assetByPath.has(norm) ? assetByPath.get(norm)! : a;
-        });
-        const finalAssets = hydratedAssets.length > 0 ? hydratedAssets : sourceAssets;
-        sources.push(createSourceConversation(
-          { ...conv, id: entry.id, assets: finalAssets },
-          {
-            importedAt: entry.importedAt,
-            selectedMessageIds: entry.selectedMessageIds,
-            initialExclusions: entry.initialExclusions
-          }
-        ));
-      }
-
-      if (manifest.packageKind === "project" && manifest.project) {
-        const logoAsset = projectLogoPath ? assetByPath.get(projectLogoPath) : undefined;
-        return { kind: "project", project: { ...manifest.project, assets: sourceAssets }, sources, logoAsset };
-      }
-      return { kind: "sources", sources };
-    }
+export function parseSourcesBundle(files: Record<string, Uint8Array>): SourceConversation[] {
+  const manifest = JSON.parse(strFromU8(files["workspace.json"]!)) as SerializedStudioPackageManifest;
+  if (manifest?.schemaVersion !== 3 || manifest.packageKind !== "sources" || !Array.isArray(manifest.sourceEntries)) {
+    throw new Error("素材包格式不受支持，请使用当前版本导出的素材包");
   }
-
-  // *-mdx.zip
-  if (files["conversation-data.json"]) {
-    const rawDoc = JSON.parse(strFromU8(files["conversation-data.json"])) as ConversationDocument;
-    if (isConversationDocument(rawDoc)) {
-      const assets = attachAssetsFromZip(rawDoc.assets || [], files);
-      return {
-        kind: "sources",
-        sources: [createSourceConversation({ ...rawDoc, title: rawDoc.title || fallbackTitle || "导入的会话", assets })]
-      };
+  return manifest.sourceEntries.map((entry) => {
+    const bytes = files[entry.file];
+    if (!bytes) throw new Error(`素材包缺少文件 ${entry.file}`);
+    const doc: unknown = JSON.parse(strFromU8(bytes));
+    if (!isConversationDocument(doc) || doc.id !== entry.id) {
+      throw new Error(`素材文件无效 ${entry.file}`);
     }
-  }
-
-  // *-html.zip (data.js)
-  if (files["data.js"]) {
-    const content = strFromU8(files["data.js"]).trim();
-    const match = /window\.__REFOLIO_DATA__\s*=\s*([\s\S]+?);?\s*$/.exec(content);
-    if (match?.[1]) {
-      const rawDoc = JSON.parse(match[1]) as ConversationDocument;
-      if (isConversationDocument(rawDoc)) {
-        const assets = attachAssetsFromZip(rawDoc.assets || [], files);
-        return {
-          kind: "sources",
-          sources: [createSourceConversation({ ...rawDoc, title: rawDoc.title || fallbackTitle || "导入的会话", assets })]
-        };
-      }
-    }
-  }
-
-  throw new Error("未识别的压缩包格式：支持 *-source.zip、*-mdx.zip 与 *-html.zip");
-}
-
-export function parseJsonToStudioImport(
-  rawJson: unknown,
-  fallbackTitle?: string
-): StudioImportResult {
-  if (rawJson && typeof rawJson === "object") {
-    const rec = rawJson as Record<string, unknown>;
-    if (rec.schemaVersion === 3 && rec.project && Array.isArray(rec.sources)) {
-      return {
-        kind: "project",
-        project: rec.project as StudioProject,
-        sources: rec.sources as SourceConversation[]
-      };
-    }
-    if (rec.schemaVersion === 3 && Array.isArray(rec.sections)) {
-      return {
-        kind: "project",
-        project: rawJson as StudioProject,
-        sources: []
-      };
-    }
-    if (isConversationDocument(rawJson)) {
-      return {
-        kind: "sources",
-        sources: [createSourceConversation({ ...rawJson, title: rawJson.title || fallbackTitle || "导入的会话" })]
-      };
-    }
-  }
-  throw new Error("无法识别的 JSON 文件：需要项目工程 JSON 或对话 JSON");
+    const assets = (doc.assets || []).map((asset) => {
+      const path = asset.localPath?.replace(/^\.\//, "");
+      return path && files[path] ? { ...asset, content: files[path] } : asset;
+    });
+    return createSourceConversation({ ...doc, assets }, {
+      importedAt: entry.importedAt,
+      selectedMessageIds: entry.selectedMessageIds,
+      initialExclusions: entry.initialExclusions
+    });
+  });
 }
 
 // ---------- Project Multi-Granularity Exporters (single / per-page / per-section) ----------
@@ -553,13 +395,9 @@ function buildProjectMarkdownIndex(title: string, units: UnitDescriptor[], mode:
 export function createProjectExportBundle(
   project: StudioProject,
   sources: Record<string, SourceConversation>,
-  format: ExportFormat,
+  format: Exclude<ExportFormat, "source-package">,
   settings: ExportSettings
 ): ExportBundle {
-  if (format === "source-package") {
-    return createProjectSourceBundle(project, sources);
-  }
-
   const splitMode = settings.splitMode === "per-section"
     ? "per-section"
     : settings.splitMode === "per-page" || settings.splitMode === "per-message"

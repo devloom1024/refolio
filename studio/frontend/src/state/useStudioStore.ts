@@ -9,8 +9,6 @@ import {
 } from "@core/contracts";
 import { extractMessageTitle } from "@core/bundle";
 import { mergeSourceIntoRecord } from "@core/project";
-import type { StudioImportResult } from "@core/project-export";
-import { pageBlocksToWorkspaceMdx } from "@core/source-to-mdx";
 import { yieldToMain } from "@core/yield";
 import {
   addPageToWorkspaceSection,
@@ -20,12 +18,10 @@ import {
   collectProjectPageSlugs,
   createEmptyWorkspaceProject,
   createMdxPageFromSourceMessage,
-  createStarterMdx,
   deletePageFromWorkspaceProject,
   deleteSectionFromWorkspaceProject,
   findWorkspacePage,
   firstWorkspacePageSlug,
-  hydrateMdxPage,
   insertSourceMessageIntoMdxPage,
   movePageInWorkspaceProject,
   renamePageInWorkspaceProject,
@@ -733,6 +729,7 @@ export function useStudioStore(
 
     const parsedSources: SourceConversation[] = [];
     const importedProjects: StudioMdxProject[] = [];
+    const usedSlugs = new Set(projectsRef.current.map((project) => project.slug));
     const extraAssets: Parameters<typeof uploadGeneratedAssets>[0] = [];
     const failures: ImportFailure[] = [];
     let succeeded = 0;
@@ -743,52 +740,15 @@ export function useStudioStore(
         setImportProgress({ phase: "parsing", fileName: file.name, parsed: i, total: files.length });
         await yieldToMain();
         try {
-          const res: StudioImportResult = await importStudioFile(file);
-          succeeded += 1;
-          parsedSources.push(...res.sources);
-          if (res.kind === "project") {
-            // Convert legacy imported project blocks into clean Workspace MDX files!
-            const legacy = res.project;
-            const existingSlugs = [...projectsRef.current.map((p) => p.slug), ...importedProjects.map((p) => p.slug)];
-            const slug = allocateUniqueSlug(legacy.slug || legacy.title, new Set(existingSlugs), "project");
-            const usedPageSlugs = new Set<string>();
-            const usedWidgetIds = new Set<string>();
-            const widgets: Record<string, StudioMdxProject["widgets"][string]> = {};
-            const sourceAssets = res.sources.flatMap((s) => s.document.assets || []);
-
-            const sections = legacy.sections.map((sec) => ({
-              id: sec.id,
-              title: sec.title,
-              ...(sec.collapsed ? { collapsed: true } : {}),
-              pages: sec.pages.map((pg) => {
-                const pageSlug = allocateUniqueSlug(pg.title || pg.id, usedPageSlugs, "page");
-                const conv = pageBlocksToWorkspaceMdx(pg.blocks, {
-                  assets: sourceAssets,
-                  usedWidgetIds
-                });
-                for (const w of conv.widgets) widgets[w.path] = w.data;
-                extraAssets.push(...conv.extractedAssets);
-                const rawMdx = createStarterMdx(pg.title, {
-                  summary: pg.summary,
-                  body: conv.markdown
-                });
-                return hydrateMdxPage(pageSlug, rawMdx);
-              })
-            }));
-
-            importedProjects.push({
-              id: slug,
-              slug,
-              title: legacy.title,
-              description: legacy.description,
-              publishStatus: legacy.publishStatus || "draft",
-              tags: legacy.tags,
-              createdAt: legacy.createdAt,
-              updatedAt: legacy.updatedAt,
-              sections,
-              widgets
-            });
+          const res = await importStudioFile(file);
+          if (res.kind === "sources") {
+            parsedSources.push(...res.sources);
+          } else {
+            const slug = allocateUniqueSlug(res.project.slug, usedSlugs, "project");
+            importedProjects.push({ ...res.project, id: slug, slug });
+            extraAssets.push(...res.assets);
           }
+          succeeded += 1;
         } catch (err) {
           failures.push({ file, message: err instanceof Error ? err.message : "解析失败" });
         }
@@ -824,7 +784,7 @@ export function useStudioStore(
         setImportReport(null);
         if (importedProjects.length > 0) {
           openProjectInEditor(importedProjects[0]!.id);
-          flashBanner(`已导入并转换为 MDX 项目《${importedProjects[0]!.title}》`);
+          flashBanner(`已导入 MDX 项目《${importedProjects[0]!.title}》`);
         } else if (sourceIds.length > 0) {
           flashBanner(`已导入 ${sourceIds.length} 份素材到 sources/`);
         }

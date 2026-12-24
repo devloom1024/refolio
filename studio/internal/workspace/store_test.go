@@ -72,6 +72,13 @@ func TestWorkspaceCRUDIndexRebuildGCAndFsnotify(t *testing.T) {
 		t.Fatalf("PutWidget failed: %v", err)
 	}
 
+	if err := os.WriteFile(filepath.Join(wsDir, "projects", "llm-notes", "widgets", "old.json"), []byte("{}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if project, err := ws.GetProject("llm-notes"); err != nil || len(project.Widgets) != 1 || project.Widgets[0] != "demo" {
+		t.Fatalf("expected only .dil.json widgets, got %v, err=%v", project.Widgets, err)
+	}
+
 	// 4. Sources upsert strips fidelity & binary content, and indexes into FTS5
 	srcPayload := json.RawMessage(`{
 		"id": "src_kv_01",

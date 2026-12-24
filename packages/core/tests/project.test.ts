@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { strFromU8, unzipSync } from "fflate";
+import { unzipSync } from "fflate";
 import { DEFAULT_EXPORT_SETTINGS, type ConversationDocument } from "../src/core/contracts";
 import {
   addBlockToPage,
@@ -32,10 +32,9 @@ import {
 } from "../src/core/project";
 import {
   createProjectExportBundle,
-  createProjectSourceBundle,
   createSourcesOnlyBundle,
   packBundleBytes,
-  parseAnyZipToStudioImport
+  parseSourcesBundle
 } from "../src/core/project-export";
 
 function makeConv(id: string, title: string, capturedAt: string, imgPath?: string): ConversationDocument {
@@ -449,7 +448,7 @@ DIL.render(__dil.jsx(() => {
     expect(countProjectStats(project).hiddenBlocks).toBe(1);
   });
 
-  it("支持按页 (per-page)、按分组 (per-section)、单文件 (single) 与无损项目源包导出和导入", () => {
+  it("支持按页 (per-page)、按分组 (per-section)、单文件 (single) 与素材包导出和导入", () => {
     const srcA = createSourceConversation(makeConv("ca", "基础概念", "2026-12-01T00:00:00Z", "assets/images/ca.png"));
     const srcB = createSourceConversation(makeConv("cb", "实战演练", "2026-12-02T00:00:00Z"));
     const sources = { [srcA.id]: srcA, [srcB.id]: srcB };
@@ -485,41 +484,16 @@ DIL.render(__dil.jsx(() => {
     expect(singleMd.files).toHaveLength(1);
     expect(singleMd.files[0]!.content as string).toContain("基础概念 - 概念");
 
-    // 4. Pure sources pack & Project lossless source pack roundtrip
+    // 4. Pure sources pack roundtrip
     const pureZip = packBundleBytes(createSourcesOnlyBundle([srcA, srcB], "素材包"));
-    const importedPure = parseAnyZipToStudioImport(pureZip);
-    expect(importedPure.kind).toBe("sources");
-    expect(importedPure.sources).toHaveLength(2);
+    const importedPure = parseSourcesBundle(unzipSync(pureZip));
+    expect(importedPure).toHaveLength(2);
+    expect(importedPure[0]?.document.assets[0]?.content).toEqual(srcA.document.assets[0]?.content);
+    expect(importedPure[1]?.document.assets).toEqual([]);
 
-    let singleRefProject = createEmptyProject("仅关联 A 的项目");
-    singleRefProject = appendSectionsToProject(singleRefProject, [srcA], { strategy: "assistant-per-page" }).project;
+    const singleRefProject = appendSectionsToProject(createEmptyProject("仅关联 A 的项目"), [srcA], {
+      strategy: "assistant-per-page"
+    }).project;
     expect(Array.from(getReferencedSourceIds(singleRefProject))).toEqual(["ca"]);
-
-    const logoHash = "d".repeat(64);
-    const logoBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
-    singleRefProject.logo = {
-      assetHash: logoHash,
-      mime: "image/png",
-      dataUrl: "data:image/png;base64," + btoa(String.fromCharCode(...logoBytes))
-    };
-    const projZip = packBundleBytes(createProjectSourceBundle(singleRefProject, {}));
-    const rawFiles = unzipSync(projZip);
-    expect(rawFiles[`assets/images/project-logo-${logoHash}.png`]).toEqual(logoBytes);
-    expect(rawFiles["sources/ca.json"]).toBeUndefined();
-    expect(rawFiles["sources/cb.json"]).toBeUndefined();
-    expect(strFromU8(rawFiles["workspace.json"]!)).toContain('"schemaVersion": 3');
-
-    const importedProj = parseAnyZipToStudioImport(projZip);
-    expect(importedProj.kind).toBe("project");
-    if (importedProj.kind === "project") {
-      expect(importedProj.project.schemaVersion).toBe(3);
-      expect(importedProj.project.title).toBe("仅关联 A 的项目");
-      expect(importedProj.project.logo).toEqual({ assetHash: logoHash, mime: "image/png" });
-      expect(importedProj.logoAsset?.content).toEqual(logoBytes);
-      expect(importedProj.sources).toHaveLength(0);
-      expect(importedProj.project.assets).toEqual(expect.arrayContaining([
-        expect.objectContaining({ localPath: "assets/images/ca.png", content: expect.any(Uint8Array) })
-      ]));
-    }
   });
 });

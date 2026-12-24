@@ -1,12 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { strToU8, unzipSync, zipSync } from "fflate";
+import { unzipSync } from "fflate";
 import { createHtmlBundle, createMarkdownBundle, createMdxBundle } from "../src/core/bundle";
 import type { ConversationDocument } from "../src/core/contracts";
 import { buildExportFilename } from "../src/core/export";
 import {
   createSourceBundle,
   packWorkspaceToSourceZipBytes,
-  parseAnyZipToWorkspace,
   parseJsonToWorkspace,
   parseSourceZipFiles
 } from "../src/core/source-bundle";
@@ -166,29 +165,15 @@ describe("WorkspaceDocument 与原始数据包 (source-package)", () => {
     expect(restored.assets).toHaveLength(1);
     expect(restored.assets[0]?.content).toBeInstanceOf(Uint8Array);
     expect(Array.from(restored.assets[0]?.content as Uint8Array)).toEqual([137, 80, 78, 71, 13, 10]);
-
-    const parsedAny = parseAnyZipToWorkspace(zipBytes);
-    expect(parsedAny.kind).toBe("source");
-    expect(parsedAny.workspace.chapters).toHaveLength(2);
   });
 
-  it("兼容导入历史 HTML 资源包 (data.js)、MDX 资源包与纯 JSON", () => {
-    const conv = makeConversation("conv-legacy", "历史 HTML 会话", "https://chatgpt.com/c/old", "assets/images/old.png");
-    const htmlZip = zipSync({
-      "data.js": strToU8(`window.__REFOLIO_DATA__ = ${JSON.stringify({ ...conv, assets: [{ ...conv.assets[0], content: undefined }] })};\n`),
-      "assets/images/old.png": new Uint8Array([1, 2, 3])
-    });
-
-    const fromHtml = parseAnyZipToWorkspace(htmlZip);
-    expect(fromHtml.kind).toBe("legacy-html");
-    expect(fromHtml.workspace.title).toBe("历史 HTML 会话");
-    expect(fromHtml.workspace.assets[0]?.content).toEqual(new Uint8Array([1, 2, 3]));
-
+  it("将会话 JSON 导入空工程", () => {
+    const conv = makeConversation("conv-json", "会话 JSON", "https://chatgpt.com/c/json");
     const fromJson = parseJsonToWorkspace(conv);
-    expect(fromJson.conversations["conv-legacy"]?.messages).toHaveLength(2);
+    expect(fromJson.conversations["conv-json"]?.messages).toHaveLength(2);
 
     const emptyMerged = mergeWorkspaceDocuments(createEmptyWorkspace(), fromJson);
-    expect(emptyMerged.title).toBe("历史 HTML 会话");
+    expect(emptyMerged.title).toBe("会话 JSON");
   });
 
   it("生成正确的 source-package 下载文件名", () => {

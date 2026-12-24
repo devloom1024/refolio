@@ -187,8 +187,6 @@ func (h *Handler) registerRoutes() {
 	// Workspace site config (refolio.yaml)
 	h.mux.HandleFunc("GET /api/workspace/site-config", h.requireAuth(h.handleGetSiteConfig))
 	h.mux.HandleFunc("PUT /api/workspace/site-config", h.requireAuth(h.handleSetSiteConfig))
-	h.mux.HandleFunc("GET /api/site/config", h.requireAuth(h.handleGetSiteConfig))
-	h.mux.HandleFunc("PUT /api/site/config", h.requireAuth(h.handleSetSiteConfig))
 
 	// Workspace projects (project.yaml), MDX pages (*.mdx), and DIL widgets (widgets/*.dil.json)
 	h.mux.HandleFunc("GET /api/workspace/projects", h.requireAuth(h.handleListProjects))
@@ -214,8 +212,6 @@ func (h *Handler) registerRoutes() {
 	// Global shared assets (assets/<sha256_16>.<ext>)
 	h.mux.HandleFunc("PUT /api/assets/{hash}", h.requireAuth(h.handlePutAsset))
 	h.mux.HandleFunc("GET /api/assets/{hash}", h.handleGetAsset)
-	h.mux.HandleFunc("GET /api/workspace/assets/{hash}", h.handleGetAsset)
-	h.mux.HandleFunc("POST /api/assets/prune", h.requireAuth(h.handleWorkspaceGC))
 
 	// Local UI preference, streaming ZIP packager, and static site publish
 	h.mux.HandleFunc("PUT /api/state/last-active-project", h.requireAuth(h.handleSetLastActiveProject))
@@ -856,12 +852,8 @@ func (h *Handler) handleSetSiteConfig(w http.ResponseWriter, r *http.Request) {
 	} else if envelope.Config != nil {
 		saved, err = ws.WriteSiteConfig(*envelope.Config)
 	} else {
-		var direct workspace.SiteConfig
-		if err := json.Unmarshal(rawBody, &direct); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid site config")
-			return
-		}
-		saved, err = ws.WriteSiteConfig(direct)
+		writeJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "config or rawYaml is required")
+		return
 	}
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "SITE_CONFIG_WRITE_FAILED", err.Error())
@@ -1105,23 +1097,18 @@ func (h *Handler) handleUpsertSources(w http.ResponseWriter, r *http.Request) {
 
 	var envelope struct {
 		Sources []json.RawMessage `json:"sources"`
-		Source  json.RawMessage   `json:"source"`
 	}
 	if err := json.Unmarshal(rawBody, &envelope); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON")
 		return
 	}
 
-	payloads := envelope.Sources
-	if len(payloads) == 0 && len(envelope.Source) > 0 {
-		payloads = []json.RawMessage{envelope.Source}
-	}
-	if len(payloads) == 0 {
+	if len(envelope.Sources) == 0 {
 		writeJSONError(w, http.StatusBadRequest, "EMPTY_SOURCES", "no sources provided")
 		return
 	}
 
-	ids, err := h.Workspace().UpsertSources(payloads)
+	ids, err := h.Workspace().UpsertSources(envelope.Sources)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "SOURCES_UPSERT_FAILED", err.Error())
 		return
@@ -1217,17 +1204,13 @@ func (h *Handler) handleGetAsset(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleSetLastActiveProject(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ProjectID string `json:"projectId"`
-		Slug      string `json:"slug"`
+		Slug *string `json:"slug"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON")
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil || body.Slug == nil {
+		writeJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "slug is required")
 		return
 	}
-	target := strings.TrimSpace(body.Slug)
-	if target == "" {
-		target = strings.TrimSpace(body.ProjectID)
-	}
+	target := strings.TrimSpace(*body.Slug)
 	if err := h.creds.SetLastActiveProject(target); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "STATE_SAVE_FAILED", err.Error())
 		return

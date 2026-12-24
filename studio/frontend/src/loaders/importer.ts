@@ -3,9 +3,8 @@ import type {
   ExportAsset,
   InteractiveData
 } from "@core/contracts";
-import type { StudioImportResult } from "@core/project-export";
-import { parseStudioFile, type ImportWorkerReply } from "./import-parser";
-import { getStudioApiBaseUrl, getStudioAuthToken, getStudioBackendMode } from "../storage/studio-db";
+import { parseStudioFile, type StudioImportResult, type ImportWorkerReply } from "./import-parser";
+import { getStudioAuthToken, getStudioBackendMode } from "../storage/studio-db";
 
 export async function importStudioFile(file: File): Promise<StudioImportResult> {
   if (typeof Worker !== "undefined" && /\.(zip|json)$/i.test(file.name)) {
@@ -65,7 +64,6 @@ function bytesToDataUrl(mime: string, content: Uint8Array | string): string {
 
 export function buildAssetUrlMap(assets: ExportAsset[]): Record<string, string> {
   const map: Record<string, string> = {};
-  const apiBase = getStudioApiBaseUrl();
   const isRemote = getStudioBackendMode() === "remote";
   const token = isRemote ? getStudioAuthToken() : null;
 
@@ -77,7 +75,7 @@ export function buildAssetUrlMap(assets: ExportAsset[]): Record<string, string> 
       url = bytesToDataUrl(asset.mime || mimeForPath(norm), asset.content);
     } else if (asset.assetHash) {
       const qs = token ? `?token=${encodeURIComponent(token)}` : "";
-      url = `${apiBase}/api/assets/${asset.assetHash}${qs}`;
+      url = `/api/assets/${asset.assetHash}${qs}`;
     }
     if (!url) continue;
     map[norm] = url;

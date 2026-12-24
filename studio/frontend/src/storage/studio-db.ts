@@ -18,7 +18,8 @@ import {
   toWorkspaceProjectConfig,
   type StudioMdxPage,
   type StudioMdxProject,
-  type StudioMdxSection
+  hydrateWorkspaceProject,
+  widgetIdFromPath
 } from "../lib/workspace-project";
 
 const LAST_PROJECT_KEY = "refolio-last-project-slug-v1";
@@ -125,14 +126,6 @@ export type SwitchWorkspaceRequest = {
   remoteUrl?: string;
 };
 
-declare global {
-  interface Window {
-    __STUDIO_API_BASE__?: string;
-    __STUDIO_LOCAL_TOKEN__?: string;
-    __STUDIO_NATIVE_SAVE__?: (filename: string, bytes: Uint8Array) => Promise<boolean>;
-  }
-}
-
 const memorySources = new Map<string, SourceConversation>();
 const memoryProjects = new Map<string, StudioMdxProject>();
 const memoryAssets = new Map<string, { mime: string; bytes: Uint8Array }>();
@@ -151,13 +144,6 @@ let cachedHealth: StudioHealthInfo | null = null;
 let cachedToken: string | null = null;
 let initPromise: Promise<StudioBackendMode> | null = null;
 
-export function getStudioApiBaseUrl(): string {
-  if (typeof window !== "undefined" && typeof window.__STUDIO_API_BASE__ === "string") {
-    return window.__STUDIO_API_BASE__.replace(/\/+$/, "");
-  }
-  return "";
-}
-
 export function getStudioBackendMode(): StudioBackendMode {
   return detectedMode || "memory";
 }
@@ -174,10 +160,6 @@ export function isDesktopRuntime(): boolean {
 
 export function getStudioAuthToken(): string | null {
   if (cachedToken) return cachedToken;
-  if (typeof window !== "undefined" && typeof window.__STUDIO_LOCAL_TOKEN__ === "string" && window.__STUDIO_LOCAL_TOKEN__) {
-    cachedToken = window.__STUDIO_LOCAL_TOKEN__;
-    return cachedToken;
-  }
   try {
     if (typeof localStorage !== "undefined") {
       const saved = localStorage.getItem(REMOTE_TOKEN_KEY);
@@ -221,7 +203,6 @@ export function clearMemoryStudioState(): void {
 
 function canUseHttpBackend(): boolean {
   if (typeof window === "undefined" || typeof fetch === "undefined") return false;
-  if (typeof window.__STUDIO_API_BASE__ === "string" && window.__STUDIO_API_BASE__) return true;
   const proto = window.location?.protocol || "";
   return proto === "http:" || proto === "https:" || proto === "wails:";
 }
@@ -236,8 +217,7 @@ async function detectAndBootstrapBackend(): Promise<StudioBackendMode> {
       return detectedMode;
     }
     try {
-      const base = getStudioApiBaseUrl();
-      const res = await fetch(`${base}/api/health`, { method: "GET" });
+      const res = await fetch("/api/health", { method: "GET" });
       if (!res.ok) {
         detectedMode = "memory";
         return detectedMode;
@@ -253,7 +233,7 @@ async function detectAndBootstrapBackend(): Promise<StudioBackendMode> {
       if (detectedMode === "desktop") {
         cachedToken = null;
       } else if (detectedMode === "local") {
-        const sessRes = await fetch(`${base}/api/session/local`, { method: "GET" });
+        const sessRes = await fetch("/api/session/local", { method: "GET" });
         if (sessRes.ok) {
           const sess = (await sessRes.json()) as { token?: string };
           if (sess.token) cachedToken = sess.token;
@@ -279,13 +259,12 @@ export class StudioUnauthorizedError extends Error {
 }
 
 async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
-  const base = getStudioApiBaseUrl();
   const headers = new Headers(init.headers || {});
   if (detectedMode !== "desktop") {
     const token = getStudioAuthToken();
     if (token) headers.set("Authorization", `Bearer ${token}`);
   }
-  const res = await fetch(`${base}${path}`, { ...init, headers });
+  const res = await fetch(path, { ...init, headers });
   if (res.status === 401) {
     throw new StudioUnauthorizedError();
   }
@@ -314,8 +293,7 @@ export function resolveWorkspaceAssetUrl(hashOrPath: string): string {
     }
     return trimmed;
   }
-  const base = getStudioApiBaseUrl();
-  return `${base}/api/workspace/assets/${encodeURIComponent(target)}`;
+  return `/api/assets/${encodeURIComponent(target)}`;
 }
 
 export async function uploadAssetBytes(
@@ -511,30 +489,7 @@ export async function loadWorkspaceProject(slug: string): Promise<StudioMdxProje
     })
   );
 
-  const sections: StudioMdxSection[] = (detail.sections || []).map((sec) => ({
-    id: sec.id,
-    title: sec.title,
-    ...(sec.collapsed ? { collapsed: true } : {}),
-    pages: sec.pages
-      .map((pageSlug) => pageMap.get(pageSlug))
-      .filter((p): p is StudioMdxPage => Boolean(p))
-  }));
-
-  const now = new Date().toISOString();
-  return {
-    id: detail.slug,
-    slug: detail.slug,
-    title: detail.config.title || detail.slug,
-    description: detail.config.description,
-    logoPath: detail.config.logo,
-    publishStatus: detail.config.publishStatus === "published" ? "published" : "draft",
-    siteEntryPageId: detail.config.entryPage,
-    tags: detail.config.tags,
-    createdAt: detail.config.createdAt || now,
-    updatedAt: detail.config.updatedAt || now,
-    sections,
-    widgets
-  };
+  return hydrateWorkspaceProject(detail.slug, { ...detail.config, sections: detail.sections }, pageMap, widgets);
 }
 
 export async function loadStudioSnapshot(): Promise<{
@@ -662,17 +617,17 @@ export async function deleteWorkspacePage(projectSlug: string, pageSlug: string)
 
 export async function saveWorkspaceWidget(
   projectSlug: string,
-  widgetPathOrId: string,
+  widgetPath: string,
   data: InteractiveData
 ): Promise<void> {
-  const widgetId = widgetPathOrId.replace(/^widgets\//, "").replace(/\.dil\.json$/, "").replace(/\.json$/, "");
+  const widgetId = widgetIdFromPath(widgetPath);
   const mode = await detectAndBootstrapBackend();
   if (mode === "memory") {
     const existing = memoryProjects.get(projectSlug);
     if (existing) {
       memoryProjects.set(projectSlug, {
         ...existing,
-        widgets: { ...existing.widgets, [`widgets/${widgetId}.dil.json`]: data }
+        widgets: { ...existing.widgets, [widgetPath]: data }
       });
     }
     return;
@@ -765,11 +720,10 @@ export function subscribeWorkspaceEvents(onChange: (ev: WorkspaceChangeEvent) =>
     return () => {};
   }
 
-  const base = getStudioApiBaseUrl();
   const token = mode !== "desktop" ? getStudioAuthToken() : null;
   const url = token
-    ? `${base}/api/workspace/events?token=${encodeURIComponent(token)}`
-    : `${base}/api/workspace/events`;
+    ? `/api/workspace/events?token=${encodeURIComponent(token)}`
+    : "/api/workspace/events";
 
   const es = new EventSource(url);
   const handler = (evt: MessageEvent) => {
@@ -873,7 +827,7 @@ export async function loadSitePreviewAsset(hashOrFilename: string, signal?: Abor
     if (!entry) throw new Error("asset not found");
     return new Blob([Uint8Array.from(entry.bytes)], { type: entry.mime });
   }
-  const res = await apiFetch(`/api/workspace/assets/${encodeURIComponent(hashOrFilename)}`, { signal });
+  const res = await apiFetch(`/api/assets/${encodeURIComponent(hashOrFilename)}`, { signal });
   if (!res.ok) throw new Error(`读取资源失败 (${res.status})`);
   return res.blob();
 }

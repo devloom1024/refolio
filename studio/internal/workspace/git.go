@@ -254,10 +254,7 @@ func (s *Store) GitInit(remoteURL string) (GitStatus, error) {
 
 	if !isWorkspaceGitRepo(ctx, s.root) {
 		if _, stderr, err := runGit(ctx, s.root, "init", "-b", "main"); err != nil {
-			// Fallback for older git versions without -b
-			if _, stderr2, err2 := runGit(ctx, s.root, "init"); err2 != nil {
-				return GitStatus{}, fmt.Errorf("git init failed: %s %s", strings.TrimSpace(stderr), strings.TrimSpace(stderr2))
-			}
+			return GitStatus{}, fmt.Errorf("git init failed: %s: %w", strings.TrimSpace(stderr), err)
 		}
 	}
 
