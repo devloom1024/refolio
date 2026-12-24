@@ -102,10 +102,7 @@ declare const chrome: {
     request(permissions: { origins: string[] }): Promise<boolean>;
   };
   scripting?: {
-    executeScript(
-      injection: { target: { tabId: number }; files: string[] },
-      callback?: () => void
-    ): Promise<unknown> | void;
+    executeScript(injection: { target: { tabId: number }; files: string[] }): Promise<unknown>;
   };
 };
 
@@ -185,26 +182,7 @@ function sendTabMessageOnce(tabId: number, message: unknown): Promise<{ ok: bool
 async function ensureContentScriptInjected(tabId: number): Promise<boolean> {
   if (typeof chrome === "undefined" || !chrome.scripting?.executeScript) return false;
   try {
-    await new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        const runtimeError = chrome.runtime.lastError;
-        if (runtimeError) reject(new Error(runtimeError.message));
-        else resolve();
-      };
-      const maybePromise = chrome.scripting!.executeScript(
-        { target: { tabId }, files: ["content-scripts/content.js"] },
-        done
-      );
-      if (maybePromise && typeof (maybePromise as Promise<unknown>).then === "function") {
-        (maybePromise as Promise<unknown>).then(
-          () => { if (!settled) { settled = true; resolve(); } },
-          (err) => { if (!settled) { settled = true; reject(err); } }
-        );
-      }
-    });
+    await chrome.scripting.executeScript({ target: { tabId }, files: ["content-scripts/content.js"] });
     return true;
   } catch {
     return false;
@@ -734,6 +712,7 @@ function App() {
       });
       if (res?.ok && res.state) {
         setStudioState(res.state);
+        return res.state;
       }
     } finally {
       setStudioChecking(false);
@@ -747,28 +726,44 @@ function App() {
   useEffect(() => {
     if (!activePair) return;
     let alive = true;
-    const timer = setInterval(() => {
-      void sendBackgroundMessage<{
+    let failures = 0;
+    // Studio delivers the token only once. Never overlap polls for the same request.
+    const poll = async () => {
+      const res = await sendBackgroundMessage<{
         ok?: boolean;
-        poll?: { status: string; token?: string };
+        poll?: { status: string };
+        error?: string;
       }>({
         type: "STUDIO_POLL_PAIR",
-        requestId: activePair.requestId
-      }).then((res) => {
-        if (!alive || !res?.ok || !res.poll) return;
+        id: activePair.id
+      });
+      if (!alive) return;
+      if (!res?.ok || !res.poll) {
+        if (++failures >= 3) {
+          setActivePair(null);
+          setStudioBanner(res?.error || "无法查询配对状态，请重新配对");
+          return;
+        }
+      } else if (res.poll.status === "pending") {
+        failures = 0;
+      } else {
+        setActivePair(null);
         if (res.poll.status === "approved") {
-          setActivePair(null);
-          setStudioBanner("已成功配对本地 Studio");
-          void refreshStudioStatus();
-        } else if (res.poll.status === "rejected" || res.poll.status === "expired") {
-          setActivePair(null);
+          const state = await refreshStudioStatus();
+          setStudioBanner(state?.status === "connected" && state.activeProfile.kind === "local"
+            ? "已成功配对本地 Studio"
+            : state?.error || "Studio 已允许配对，但连接未验证成功，请重新配对");
+        } else {
           setStudioBanner(res.poll.status === "rejected" ? "Studio 拒绝了配对请求" : "配对请求已过期，请重试");
         }
-      });
-    }, 1500);
+        return;
+      }
+      timer = setTimeout(poll, 1500);
+    };
+    let timer = setTimeout(poll, 1500);
     return () => {
       alive = false;
-      clearInterval(timer);
+      clearTimeout(timer);
     };
   }, [activePair, refreshStudioStatus]);
 

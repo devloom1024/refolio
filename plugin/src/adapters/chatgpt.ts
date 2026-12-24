@@ -73,16 +73,6 @@ export const chatgptBrowserAdapter: BrowserCaptureAdapter = {
     apiCache = undefined;
   },
 
-  readPageSync(document: Document, url: string) {
-    const page = identifyChatgptPage(url);
-    const parsed: ParseResult = page.supported
-      ? parseChatgptPage({ document, url })
-      : { source: "none", provider: "chatgpt", contentKind: "conversation", messages: [] };
-    const errorCode = !page.supported ? "UNSUPPORTED_PAGE" : parsed.errorCode;
-    const response = buildChatgptResponse(document, url, parsed, errorCode, page.message);
-    return { parsed, response };
-  },
-
   async readPageAsync(document: Document, url: string, options: AdapterReadOptions = {}) {
     const page = identifyChatgptPage(url);
     if (!page.supported) {

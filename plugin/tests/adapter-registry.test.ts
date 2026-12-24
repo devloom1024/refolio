@@ -7,7 +7,7 @@ import {
   matchSupportedUrl,
   type BrowserCaptureAdapter
 } from "../src/adapters";
-import { handlePageRequestAsync, readPage } from "../src/extension/page-session";
+import { handlePageRequestAsync, readPageAsync } from "../src/extension/page-session";
 import { documentFrom } from "../../packages/core/tests/fixtures";
 
 describe("BrowserAdapterRegistry 与多源采集适配器", () => {
@@ -41,7 +41,7 @@ describe("BrowserAdapterRegistry 与多源采集适配器", () => {
         return { supported: false, pageType: "unsupported", errorCode: "UNSUPPORTED_PAGE", message: "unsupported" };
       },
       clearCache() {},
-      readPageSync(_doc, url) {
+      async readPageAsync(_doc, url) {
         const msg = {
           id: "art-1",
           role: "assistant" as const,
@@ -60,9 +60,6 @@ describe("BrowserAdapterRegistry 与多源采集适配器", () => {
             messageIds: ["art-1"]
           }
         };
-      },
-      async readPageAsync(doc, url) {
-        return this.readPageSync(doc, url);
       }
     };
 
@@ -70,11 +67,11 @@ describe("BrowserAdapterRegistry 与多源采集适配器", () => {
     registry.register(mockWebAdapter);
 
     const doc = documentFrom("<article><h1>示例文章</h1></article>");
-    const syncRes = readPage(doc, "https://docs.example.com/guide", registry);
-    expect("errorCode" in syncRes.response).toBe(false);
-    if (!("errorCode" in syncRes.response)) {
-      expect(syncRes.response.provider).toBe("web");
-      expect(syncRes.response.title).toBe("示例文章");
+    const result = await readPageAsync(doc, "https://docs.example.com/guide", { registry });
+    expect("errorCode" in result.response).toBe(false);
+    if (!("errorCode" in result.response)) {
+      expect(result.response.provider).toBe("web");
+      expect(result.response.title).toBe("示例文章");
     }
 
     const fullDocRes = await handlePageRequestAsync(

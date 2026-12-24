@@ -28,7 +28,6 @@ export type BrowserCaptureAdapter = {
   readonly contentKind: SourceContentKind;
   readonly supportedHosts: readonly string[];
   match(url: string): PageResult;
-  readPageSync(document: Document, url: string): { parsed: ParseResult; response: PageResponse };
   readPageAsync(
     document: Document,
     url: string,
