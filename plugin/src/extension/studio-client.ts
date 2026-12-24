@@ -9,7 +9,7 @@ export type StudioHealth = {
   instanceId: string;
   mode: "local" | "desktop" | "remote";
   port: number;
-  requiresAuth: boolean;
+  authRequired: boolean;
 };
 
 export type StudioProfile = {
@@ -30,7 +30,7 @@ export type StudioConnectionState = {
 };
 
 export type PairStartResult = {
-  requestId: string;
+  id: string;
   code: string;
   status: string;
   expiresAt: string;
@@ -38,7 +38,7 @@ export type PairStartResult = {
 };
 
 export type PairPollResult = {
-  requestId: string;
+  id: string;
   status: "pending" | "approved" | "rejected" | "expired";
   token?: string;
   instanceId: string;
@@ -140,14 +140,10 @@ export async function checkStudioHealth(
   const cleanUrl = normalizeBaseUrl(baseUrl);
   if (!cleanUrl) return null;
 
-  const hasNativeTimeout = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function";
-  const controller = !hasNativeTimeout && typeof AbortController !== "undefined" ? new AbortController() : undefined;
-  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
-  const signal = hasNativeTimeout ? AbortSignal.timeout(timeoutMs) : controller?.signal;
   try {
     const res = await fetchImpl(`${cleanUrl}/api/health`, {
       method: "GET",
-      signal
+      signal: AbortSignal.timeout(timeoutMs)
     });
     if (!res.ok) return null;
     const data = (await res.json()) as Partial<StudioHealth>;
@@ -155,8 +151,6 @@ export async function checkStudioHealth(
     return data as StudioHealth;
   } catch {
     return null;
-  } finally {
-    if (timer) clearTimeout(timer);
   }
 }
 
@@ -175,11 +169,11 @@ export async function discoverLocalStudio(
 }
 
 export type TokenVerifyResult = {
-  status: "valid" | "unauthorized" | "incompatible" | "error";
+  status: "valid" | "unauthorized" | "error";
   httpStatus?: number;
 };
 
-export async function verifyStudioTokenDetailed(
+export async function verifyStudioToken(
   baseUrl: string,
   token: string,
   fetchImpl: FetchLike = globalThis.fetch
@@ -192,20 +186,10 @@ export async function verifyStudioTokenDetailed(
     });
     if (res.ok) return { status: "valid", httpStatus: res.status };
     if (res.status === 401 || res.status === 403) return { status: "unauthorized", httpStatus: res.status };
-    if (res.status === 404) return { status: "incompatible", httpStatus: res.status };
     return { status: "error", httpStatus: res.status };
   } catch {
     return { status: "error" };
   }
-}
-
-export async function verifyStudioToken(
-  baseUrl: string,
-  token: string,
-  fetchImpl: FetchLike = globalThis.fetch
-): Promise<boolean> {
-  const res = await verifyStudioTokenDetailed(baseUrl, token, fetchImpl);
-  return res.status === "valid";
 }
 
 export async function requestLocalPairing(
@@ -221,21 +205,28 @@ export async function requestLocalPairing(
   if (!res.ok) {
     throw new Error(`配对请求失败 (${res.status})`);
   }
-  return (await res.json()) as PairStartResult;
+  const pair = (await res.json()) as PairStartResult;
+  if (typeof pair?.id !== "string" || !pair.id.trim()) {
+    throw new Error("Studio 未返回有效的配对编号，请重新配对");
+  }
+  return pair;
 }
 
 export async function pollLocalPairing(
   baseUrl: string,
-  requestId: string,
+  id: string,
   fetchImpl: FetchLike = globalThis.fetch
 ): Promise<PairPollResult> {
-  const res = await fetchImpl(`${normalizeBaseUrl(baseUrl)}/api/pair/status/${encodeURIComponent(requestId)}`, {
+  if (!id?.trim()) throw new Error("缺少配对编号，请重新配对");
+  const res = await fetchImpl(`${normalizeBaseUrl(baseUrl)}/api/pair/status/${encodeURIComponent(id)}`, {
     method: "GET"
   });
   if (!res.ok) {
     throw new Error(`配对状态查询失败 (${res.status})`);
   }
-  return (await res.json()) as PairPollResult;
+  const result = (await res.json()) as PairPollResult;
+  if (result?.id !== id) throw new Error("Studio 返回的配对编号不匹配，请重新配对");
+  return result;
 }
 
 function assetToBytes(asset: ExportAsset): Uint8Array | null {

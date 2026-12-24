@@ -7,7 +7,7 @@ import {
   pollLocalPairing,
   pushSourcesToStudio,
   requestLocalPairing,
-  verifyStudioTokenDetailed,
+  verifyStudioToken,
   type StudioConnectionState,
   type StudioProfile,
   type TransportSourceConversation
@@ -111,22 +111,13 @@ async function resolveConnectionState(): Promise<StudioConnectionState> {
       };
     }
 
-    const check = await verifyStudioTokenDetailed(active.url, active.token);
+    const check = await verifyStudioToken(active.url, active.token);
     if (check.status === "valid") {
       return {
         status: "connected",
         activeProfile: active,
         profiles: state.profiles,
         health: discovered.health
-      };
-    }
-    if (check.status === "incompatible") {
-      return {
-        status: "offline",
-        activeProfile: active,
-        profiles: state.profiles,
-        health: discovered.health,
-        error: "检测到旧版 Studio 正在运行，请关闭旧窗口并重启新版 Studio"
       };
     }
     if (check.status === "error") {
@@ -165,22 +156,13 @@ async function resolveConnectionState(): Promise<StudioConnectionState> {
       error: "请配置远程 Studio API Token"
     };
   }
-  const check = await verifyStudioTokenDetailed(active.url, active.token);
+  const check = await verifyStudioToken(active.url, active.token);
   if (check.status === "valid") {
     return {
       status: "connected",
       activeProfile: active,
       profiles: state.profiles,
       health
-    };
-  }
-  if (check.status === "incompatible") {
-    return {
-      status: "offline",
-      activeProfile: active,
-      profiles: state.profiles,
-      health,
-      error: "远程 Studio 版本过旧（缺少 /api/auth/verify），请升级服务端"
     };
   }
   if (check.status === "error") {
@@ -204,7 +186,7 @@ async function resolveConnectionState(): Promise<StudioConnectionState> {
 type StudioBgMessage =
   | { type: "STUDIO_GET_STATUS" }
   | { type: "STUDIO_START_PAIR"; clientName?: string }
-  | { type: "STUDIO_POLL_PAIR"; requestId: string }
+  | { type: "STUDIO_POLL_PAIR"; id: string }
   | { type: "STUDIO_PUSH_SOURCES"; sources: TransportSourceConversation[] }
   | { type: "STUDIO_SELECT_PROFILE"; profileId: string }
   | { type: "STUDIO_SAVE_PROFILE"; profile: Omit<StudioProfile, "id"> & { id?: string } }
@@ -236,7 +218,8 @@ async function handleStudioMessage(msg: StudioBgMessage): Promise<unknown> {
     case "STUDIO_POLL_PAIR": {
       const state = await loadProfiles();
       const active = state.profiles.find((p) => p.id === state.activeProfileId) || state.profiles[0]!;
-      const res = await pollLocalPairing(active.url, msg.requestId);
+      if (active.kind !== "local") return { ok: false, error: "已切换连接，配对已取消" };
+      const res = await pollLocalPairing(active.url, msg.id);
       if (res.status === "approved" && res.token) {
         const nextProfiles = state.profiles.map((p) =>
           p.id === active.id

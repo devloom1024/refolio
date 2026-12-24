@@ -113,7 +113,7 @@ chatgpt-content-export-plugin/
 | 方法与路径 | 鉴权 | 说明 |
 | :--- | :--- | :--- |
 | `GET /api/health` | 公开 | 返回 `{ app: "chatgpt-export-studio", version, instanceId, mode, port, requiresAuth }`，用于本地自动发现与连接检查 |
-| `POST /api/pair/request` | 仅本地 `127.0.0.1` | 插件发起配对请求，返回 `requestId` 与 6 位确认码；桌面/本地模式批准后颁发 Bearer Token |
+| `POST /api/pair/request` | 仅本地 `127.0.0.1` | 插件发起配对请求，返回 `id`与 6 位确认码；桌面/本地模式批准后颁发 Bearer Token |
 | `GET /api/pair/status/:id` | 仅本地 `127.0.0.1` | 轮询配对状态，批准后返回一次性明文 `token` |
 | `GET /api/snapshot` | Bearer Token | 返回 `{ sources, books, lastActiveBookId }` |
 | `GET /api/sources?q=...` | Bearer Token | 列出或 FTS5 搜索素材 |

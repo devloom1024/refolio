@@ -1,4 +1,4 @@
-import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
+import { strFromU8, strToU8, zipSync } from "fflate";
 import type {
   ConversationDocument,
   ExportAsset,
@@ -190,42 +190,18 @@ export function parseSourceZipFiles(files: Record<string, Uint8Array>): Workspac
     throw new Error("原始数据包缺少 workspace.json");
   }
 
-  const raw = JSON.parse(strFromU8(workspaceEntry)) as Partial<SerializedWorkspaceFile> & {
-    conversations?: Record<string, ConversationDocument>;
-  };
-
-  if (raw.schemaVersion !== 1 || !Array.isArray(raw.chapters)) {
+  const raw = JSON.parse(strFromU8(workspaceEntry)) as SerializedWorkspaceFile;
+  if (raw.schemaVersion !== 1 || !Array.isArray(raw.chapters) || !raw.conversationFiles) {
     throw new Error("workspace.json 格式不受支持");
   }
 
   const conversations: Record<string, ConversationDocument> = {};
-  if (raw.conversations && typeof raw.conversations === "object") {
-    for (const [id, doc] of Object.entries(raw.conversations)) {
-      if (isConversationDocument(doc)) {
-        conversations[id] = { ...doc, id };
-      }
-    }
-  }
-
-  if (raw.conversationFiles && typeof raw.conversationFiles === "object") {
-    for (const [convId, relPath] of Object.entries(raw.conversationFiles)) {
-      const normalized = relPath.replace(/^\.\//, "");
-      const bytes = files[normalized];
-      if (!bytes) continue;
-      const parsed = JSON.parse(strFromU8(bytes)) as ConversationDocument;
-      if (isConversationDocument(parsed)) {
-        conversations[convId] = { ...parsed, id: convId };
-      }
-    }
-  }
-
-  // Fallback: scan conversations/*.json if conversationFiles was omitted
-  for (const [path, bytes] of Object.entries(files)) {
-    if (!path.startsWith("conversations/") || !path.endsWith(".json")) continue;
-    const parsed = JSON.parse(strFromU8(bytes)) as ConversationDocument;
-    if (isConversationDocument(parsed) && !conversations[parsed.id]) {
-      conversations[parsed.id] = parsed;
-    }
+  for (const [id, path] of Object.entries(raw.conversationFiles)) {
+    const bytes = files[path];
+    if (!bytes) throw new Error(`缺少会话文件 ${path}`);
+    const doc: unknown = JSON.parse(strFromU8(bytes));
+    if (!isConversationDocument(doc)) throw new Error(`会话文件无效 ${path}`);
+    conversations[id] = { ...doc, id };
   }
 
   const assets = attachAssetsFromZip((raw.assets || []) as ExportAsset[], files);
@@ -242,67 +218,6 @@ export function parseSourceZipFiles(files: Record<string, Uint8Array>): Workspac
     assets,
     ...(raw.exportSettings ? { exportSettings: raw.exportSettings } : {})
   };
-}
-
-function parseDataJsConversation(content: string): ConversationDocument | undefined {
-  const match = /window\.__REFOLIO_DATA__\s*=\s*([\s\S]+?);?\s*$/.exec(content.trim());
-  if (!match?.[1]) return undefined;
-  try {
-    const parsed = JSON.parse(match[1]);
-    return isConversationDocument(parsed) ? parsed : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-export function parseAnyZipToWorkspace(
-  zipBytes: Uint8Array,
-  fallbackTitle?: string
-): { workspace: WorkspaceDocument; kind: "source" | "legacy-mdx" | "legacy-html" } {
-  const files = unzipSync(zipBytes);
-
-  if (files["workspace.json"]) {
-    return {
-      workspace: parseSourceZipFiles(files),
-      kind: "source"
-    };
-  }
-
-  // Support importing legacy *-mdx.zip (conversation-data.json)
-  if (files["conversation-data.json"]) {
-    const rawDoc = JSON.parse(strFromU8(files["conversation-data.json"])) as ConversationDocument;
-    if (isConversationDocument(rawDoc)) {
-      const assets = attachAssetsFromZip(rawDoc.assets || [], files);
-      const docWithAssets: ConversationDocument = {
-        ...rawDoc,
-        title: rawDoc.title || fallbackTitle || "导入的会话",
-        assets
-      };
-      return {
-        workspace: createWorkspaceFromConversation(docWithAssets),
-        kind: "legacy-mdx"
-      };
-    }
-  }
-
-  // Support importing legacy *-html.zip (data.js)
-  if (files["data.js"]) {
-    const rawDoc = parseDataJsConversation(strFromU8(files["data.js"]));
-    if (rawDoc) {
-      const assets = attachAssetsFromZip(rawDoc.assets || [], files);
-      const docWithAssets: ConversationDocument = {
-        ...rawDoc,
-        title: rawDoc.title || fallbackTitle || "导入的会话",
-        assets
-      };
-      return {
-        workspace: createWorkspaceFromConversation(docWithAssets),
-        kind: "legacy-html"
-      };
-    }
-  }
-
-  throw new Error("未识别的压缩包格式：缺少 workspace.json、conversation-data.json 或 data.js");
 }
 
 export function parseJsonToWorkspace(

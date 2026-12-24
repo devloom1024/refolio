@@ -103,6 +103,44 @@ export function hydrateMdxPage(slug: string, rawMdx: string, fallbackUpdatedAt?:
   };
 }
 
+export function widgetIdFromPath(widgetPath: string): string {
+  const widgetId = /^widgets\/([a-zA-Z0-9][a-zA-Z0-9._-]{0,127})\.dil\.json$/.exec(widgetPath)?.[1];
+  if (!widgetId || widgetId.includes("..")) throw new Error("无效的交互组件路径");
+  return widgetId;
+}
+
+export function hydrateWorkspaceProject(
+  slug: string,
+  config: WorkspaceProjectConfig,
+  pageMap: ReadonlyMap<string, StudioMdxPage>,
+  widgets: StudioMdxProject["widgets"]
+): StudioMdxProject {
+  const sections: StudioMdxSection[] = (config.sections || []).map((sec) => ({
+    id: sec.id,
+    title: sec.title,
+    ...(sec.collapsed ? { collapsed: true } : {}),
+    pages: sec.pages
+      .map((pageSlug) => pageMap.get(pageSlug))
+      .filter((p): p is StudioMdxPage => Boolean(p))
+  }));
+
+  const now = new Date().toISOString();
+  return {
+    id: slug,
+    slug,
+    title: config.title || slug,
+    description: config.description,
+    logoPath: config.logo,
+    publishStatus: config.publishStatus === "published" ? "published" : "draft",
+    siteEntryPageId: config.entryPage,
+    tags: config.tags,
+    createdAt: config.createdAt || now,
+    updatedAt: config.updatedAt || now,
+    sections,
+    widgets
+  };
+}
+
 export function createEmptyWorkspaceProject(
   title = "未命名项目",
   existingSlugs: Iterable<string> = [],

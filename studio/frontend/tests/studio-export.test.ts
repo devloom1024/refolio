@@ -1,13 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { strFromU8, unzipSync } from "fflate";
-import { DEFAULT_EXPORT_SETTINGS, type ConversationDocument } from "@core/contracts";
-import {
-  appendSectionsToProject,
-  createEmptyProject,
-  createSourceConversation
-} from "@core/project";
-import { createSourcesOnlyBundle, packBundleBytes } from "@core/project-export";
-import { exportProject, exportSourcesPack } from "../src/loaders/exporter";
+import { strToU8, unzipSync, zipSync } from "fflate";
+import type { ConversationDocument } from "@core/contracts";
+import { createSourceConversation } from "@core/project";
+import { exportWorkspaceProjectAsync, exportSourcesPackAsync } from "../src/loaders/exporter";
 import { importStudioFile } from "../src/loaders/importer";
 import {
   clearMemoryStudioState,
@@ -15,6 +10,7 @@ import {
   deleteSourceFromDb,
   loadStudioSnapshot,
   saveSourcesToDb,
+  uploadAssetBytes,
   saveWorkspaceProjectConfig
 } from "../src/storage/studio-db";
 import { createEmptyWorkspaceProject } from "../src/lib/workspace-project";
@@ -52,72 +48,62 @@ function sampleConversation(id: string, title: string, imgPath: string): Convers
   };
 }
 
-describe("Studio 全局素材库 + 通用项目 v3 导入导出与持久化", () => {
-  it("导入纯素材源包存入全局素材库，快速生成页面后支持按页/按分组/单文件与无损项目包导出", async () => {
-    const src1 = createSourceConversation(sampleConversation("c1", "第 01 篇：概念", "assets/images/c1.png"));
-    const src2 = createSourceConversation(sampleConversation("c2", "第 02 篇：实战", "assets/images/c2.png"));
+function zipFile(files: Record<string, string>): File {
+  const zip = zipSync(Object.fromEntries(Object.entries(files).map(([path, text]) => [path, strToU8(text)])));
+  return new File([zip as BlobPart], "test.zip");
+}
 
-    const file1 = new File([packBundleBytes(createSourcesOnlyBundle([src1])) as BlobPart], "c1-source.zip", { type: "application/zip" });
-    const file2 = new File([packBundleBytes(createSourcesOnlyBundle([src2])) as BlobPart], "c2-source.zip", { type: "application/zip" });
+describe("Studio 素材与工作区项目", () => {
+  it("素材包保留原图和消息选择，会话 JSON 仍可独立导入", async () => {
+    const doc = sampleConversation("c1", "概念", "assets/images/c1.png");
+    const src = createSourceConversation(doc, { selectedMessageIds: ["a1"] });
+    const pack = await exportSourcesPackAsync([src]);
+    const result = await importStudioFile(new File([pack.blob], pack.filename));
+    expect(result).toEqual({ kind: "sources", sources: [src] });
+    const json = await importStudioFile(new File([JSON.stringify({ ...doc, assets: [] })], "c1.json"));
+    expect(json).toMatchObject({ kind: "sources", sources: [{ id: "c1" }] });
+  });
 
-    const imported1 = await importStudioFile(file1);
-    const imported2 = await importStudioFile(file2);
-    expect(imported1.kind).toBe("sources");
-    expect(imported2.kind).toBe("sources");
+  it("当前项目源包往返保留 MDX 原文、组件、图片和项目设置", async () => {
+    clearMemoryStudioState();
+    const project = createEmptyWorkspaceProject("MDX demo");
+    const image = new Uint8Array([137, 80, 78, 71]);
+    const asset = await uploadAssetBytes(image, "image/png");
+    project.logoPath = `../../${asset.path}`;
+    project.tags = ["demo"];
+    project.siteEntryPageId = "intro";
+    project.sections[0]!.collapsed = true;
+    project.widgets["widgets/demo.dil.json"] = { kind: "dil", code: "DIL.render(null)" };
+    project.sections[0]!.pages[0]!.rawMdx += '\n![图](' + project.logoPath + ')\n<DilWidget src="./widgets/demo.dil.json" />\n';
+    const pack = await exportWorkspaceProjectAsync(project, {}, "source-package");
+    expect(pack.filename).toMatch(/-source\.zip$/);
+    const result = await importStudioFile(new File([pack.blob], pack.filename));
+    expect(result.kind).toBe("project");
+    if (result.kind !== "project") throw new Error("Expected a workspace project");
+    expect(result.project).toEqual(project);
+    expect(result.assets).toEqual([{ path: asset.path, assetHash: asset.hash, mime: "image/png", content: image }]);
+  });
 
-    const sourcesRecord = {
-      [imported1.sources[0]!.id]: imported1.sources[0]!,
-      [imported2.sources[0]!.id]: imported2.sources[0]!
-    };
+  it("当前工作区项目仍可导出 HTML、Markdown 和 MDX", async () => {
+    const project = createEmptyWorkspaceProject("Example");
+    const html = await exportWorkspaceProjectAsync(project, {}, "html-package");
+    expect(unzipSync(new Uint8Array(await html.blob.arrayBuffer()))["index.html"]).toBeDefined();
+    for (const format of ["markdown-package", "mdx-package"] as const) {
+      const out = await exportWorkspaceProjectAsync(project, {}, format);
+      const files = unzipSync(new Uint8Array(await out.blob.arrayBuffer()));
+      expect(files["projects/example/intro.mdx"]).toBeDefined();
+    }
+  });
 
-    let project = createEmptyProject("完整技术项目");
-    project = appendSectionsToProject(project, Object.values(sourcesRecord), {
-      strategy: "assistant-per-page",
-      sortOrder: "natural-title"
-    }).project;
-
-    expect(project.sections).toHaveLength(2);
-    expect(project.sections[0]?.pages).toHaveLength(1);
-
-    // 1. per-page HTML export
-    const htmlOut = exportProject(project, sourcesRecord, "html-package", {
-      ...DEFAULT_EXPORT_SETTINGS,
-      splitMode: "per-page"
-    });
-    expect(htmlOut.filename).toBe("完整技术项目-html.zip");
-    const htmlZip = unzipSync(new Uint8Array(await htmlOut.blob.arrayBuffer()));
-    expect(htmlZip["index.html"]).toBeDefined();
-    expect(htmlZip["assets/images/c1.png"]).toBeDefined();
-    expect(htmlZip["assets/images/c2.png"]).toBeDefined();
-
-    // 2. per-section Obsidian Markdown package
-    const mdPkgOut = exportProject(project, sourcesRecord, "markdown-package", {
-      ...DEFAULT_EXPORT_SETTINGS,
-      splitMode: "per-section"
-    });
-    const mdZip = unzipSync(new Uint8Array(await mdPkgOut.blob.arrayBuffer()));
-    const secFiles = Object.keys(mdZip).filter((p) => p.startsWith("sections/") && p.endsWith(".md"));
-    expect(secFiles).toHaveLength(2);
-    expect(strFromU8(mdZip[secFiles[0]!]!)).toContain("第 01 篇：概念");
-
-    // 3. MDX package export
-    const mdxOut = exportProject(project, sourcesRecord, "mdx-package", {
-      ...DEFAULT_EXPORT_SETTINGS,
-      splitMode: "per-page"
-    });
-    const mdxZip = unzipSync(new Uint8Array(await mdxOut.blob.arrayBuffer()));
-    expect(mdxZip["runtime/components.js"]).toBeDefined();
-    expect(Object.keys(mdxZip).some((p) => p.endsWith(".mdx"))).toBe(true);
-
-    // 4. Project lossless source package & pure sources backup
-    const projSourceOut = exportProject(project, sourcesRecord, "source-package", DEFAULT_EXPORT_SETTINGS);
-    const reimportedProj = await importStudioFile(new File([projSourceOut.blob], projSourceOut.filename, { type: "application/zip" }));
-    expect(reimportedProj.kind).toBe("project");
-
-    const pureBackup = exportSourcesPack(Object.values(sourcesRecord), "素材备份");
-    const reimportedSources = await importStudioFile(new File([pureBackup.blob], pureBackup.filename, { type: "application/zip" }));
-    expect(reimportedSources.kind).toBe("sources");
-    expect(reimportedSources.sources).toHaveLength(2);
+  it("拒绝旧分块工程、阅读成品和不完整的项目包", async () => {
+    const old = JSON.stringify({ schemaVersion: 3, packageKind: "project", project: {}, sections: [], sourceEntries: [] });
+    await expect(importStudioFile(new File([old], "project.json"))).rejects.toThrow("会话 JSON");
+    await expect(importStudioFile(zipFile({ "workspace.json": old }))).rejects.toThrow("素材包格式");
+    const doc = JSON.stringify(sampleConversation("c", "标题", "pic.jpg"));
+    await expect(importStudioFile(zipFile({ "data.js": "window.__REFOLIO_DATA__ = " + doc }))).rejects.toThrow("项目包");
+    await expect(importStudioFile(zipFile({ "conversation-data.json": doc }))).rejects.toThrow("项目包");
+    await expect(importStudioFile(zipFile({ "projects/a/project.yaml": "sections: [{ pages: [intro] }]" })))
+      .rejects.toThrow("缺少页面");
   });
 
   it("Workspace 持久化 (sources + projects) 支持独立读写与删除", async () => {

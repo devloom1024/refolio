@@ -8,7 +8,7 @@ import {
   pollLocalPairing,
   serializeSourcesForTransport,
   STUDIO_APP_ID,
-  verifyStudioTokenDetailed,
+  verifyStudioToken,
   type FetchLike
 } from "../src/extension/studio-client";
 
@@ -58,7 +58,7 @@ describe("Chrome Extension StudioClient", () => {
             instanceId: "studio-abc",
             mode: "desktop",
             port: 18476,
-            requiresAuth: true
+            authRequired: true
           }),
           { status: 200 }
         );
@@ -72,24 +72,24 @@ describe("Chrome Extension StudioClient", () => {
     expect(found?.health.instanceId).toBe("studio-abc");
   });
 
-  it("支持本地配对请求与轮询获取一次性 Token", async () => {
+  it("使用 Studio 返回的 id 轮询并获取一次性 Token", async () => {
     const mockFetch: FetchLike = async (input, init) => {
       if (input === "http://127.0.0.1:18475/api/pair/request" && init?.method === "POST") {
         return new Response(
           JSON.stringify({
-            requestId: "pair_1",
+            id: "pair_1",
             code: "482910",
             status: "pending",
             expiresAt: "2026-12-05T13:00:00Z",
             instanceId: "studio-1"
           }),
-          { status: 201 }
+          { status: 200 }
         );
       }
       if (input === "http://127.0.0.1:18475/api/pair/status/pair_1") {
         return new Response(
           JSON.stringify({
-            requestId: "pair_1",
+            id: "pair_1",
             status: "approved",
             token: "rfl_secret_token",
             instanceId: "studio-1"
@@ -101,11 +101,25 @@ describe("Chrome Extension StudioClient", () => {
     };
 
     const started = await requestLocalPairing("http://127.0.0.1:18475", "Test Ext", mockFetch);
+    expect(started.id).toBe("pair_1");
     expect(started.code).toBe("482910");
 
-    const polled = await pollLocalPairing("http://127.0.0.1:18475", started.requestId, mockFetch);
+    const polled = await pollLocalPairing("http://127.0.0.1:18475", started.id, mockFetch);
+    expect(polled.id).toBe(started.id);
     expect(polled.status).toBe("approved");
     expect(polled.token).toBe("rfl_secret_token");
+  });
+
+  it("缺少配对编号时立即报错，避免轮询 undefined", async () => {
+    const mockFetch: FetchLike = async () => Response.json({ status: "pending", code: "482910" });
+    await expect(requestLocalPairing("http://127.0.0.1:18475", "Test Ext", mockFetch))
+      .rejects.toThrow("配对编号");
+  });
+
+  it("拒绝与请求编号不一致的配对结果", async () => {
+    const mockFetch: FetchLike = async () => Response.json({ id: "pair_2", status: "approved" });
+    await expect(pollLocalPairing("http://127.0.0.1:18475", "pair_1", mockFetch))
+      .rejects.toThrow("配对编号不匹配");
   });
 
   it("通过两阶段去重上传图片并剥离二进制后推送会话元数据，且支持跨 SW 序列化往返", async () => {
@@ -148,16 +162,16 @@ describe("Chrome Extension StudioClient", () => {
     expect(pushed.sources[0]!.document.assets[0]!.content).toBeUndefined();
   });
 
-  it("verifyStudioTokenDetailed 走 /api/auth/verify 并区分 200 / 401 / 404 版本不兼容", async () => {
+  it("verifyStudioToken 区分验证成功、凭据无效和接口错误", async () => {
     const okFetch: FetchLike = async (input) => {
       expect(input).toBe("http://127.0.0.1:18475/api/auth/verify");
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     };
     const unauthFetch: FetchLike = async () => new Response("unauthorized", { status: 401 });
-    const oldServerFetch: FetchLike = async () => new Response("not found", { status: 404 });
+    const errorFetch: FetchLike = async () => new Response("not found", { status: 404 });
 
-    expect((await verifyStudioTokenDetailed("http://127.0.0.1:18475", "rfl_ok", okFetch)).status).toBe("valid");
-    expect((await verifyStudioTokenDetailed("http://127.0.0.1:18475", "rfl_bad", unauthFetch)).status).toBe("unauthorized");
-    expect((await verifyStudioTokenDetailed("http://127.0.0.1:18475", "rfl_ok", oldServerFetch)).status).toBe("incompatible");
+    expect((await verifyStudioToken("http://127.0.0.1:18475", "rfl_ok", okFetch)).status).toBe("valid");
+    expect((await verifyStudioToken("http://127.0.0.1:18475", "rfl_bad", unauthFetch)).status).toBe("unauthorized");
+    expect((await verifyStudioToken("http://127.0.0.1:18475", "rfl_ok", errorFetch)).status).toBe("error");
   });
 });

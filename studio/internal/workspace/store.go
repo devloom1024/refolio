@@ -648,8 +648,8 @@ func (s *Store) GetProject(slug string) (ProjectDetail, error) {
 	widgets := make([]string, 0)
 	if widgetEntries, err := os.ReadDir(filepath.Join(projectDir, "widgets")); err == nil {
 		for _, we := range widgetEntries {
-			if !we.IsDir() && strings.HasSuffix(we.Name(), ".json") && !strings.HasPrefix(we.Name(), ".") {
-				widgets = append(widgets, strings.TrimSuffix(strings.TrimSuffix(we.Name(), ".dil.json"), ".json"))
+			if !we.IsDir() && strings.HasSuffix(we.Name(), ".dil.json") && !strings.HasPrefix(we.Name(), ".") {
+				widgets = append(widgets, strings.TrimSuffix(we.Name(), ".dil.json"))
 			}
 		}
 	}
@@ -808,11 +808,10 @@ func (s *Store) DeletePage(projectSlug, pageSlug string) error {
 // ---------- Widgets (projects/<slug>/widgets/<id>.dil.json) ----------
 
 func widgetFilename(widgetID string) (string, error) {
-	cleaned := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(widgetID), ".dil.json"), ".json")
-	if err := ValidateSafeID(cleaned); err != nil {
+	if err := ValidateSafeID(widgetID); err != nil {
 		return "", err
 	}
-	return cleaned + ".dil.json", nil
+	return widgetID + ".dil.json", nil
 }
 
 func (s *Store) GetWidget(projectSlug, widgetID string) (json.RawMessage, error) {

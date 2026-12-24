@@ -34,18 +34,6 @@ function unsupportedResponse(
   };
 }
 
-export function readPage(
-  document: Document,
-  url: string,
-  registry: BrowserAdapterRegistry = defaultBrowserAdapterRegistry
-) {
-  const resolved = registry.resolve(url);
-  if (!resolved) {
-    return unsupportedResponse(registry);
-  }
-  return resolved.adapter.readPageSync(document, url);
-}
-
 export async function readPageAsync(
   document: Document,
   url: string,
@@ -118,21 +106,6 @@ function resolveExportRequest(
     if (snapshot) return snapshot;
   }
   return exportDocumentSelected(conversation, ids, requestedFormat);
-}
-
-export function handlePageRequest(
-  request: unknown,
-  document: Document,
-  url: string,
-  registry: BrowserAdapterRegistry = defaultBrowserAdapterRegistry
-): unknown {
-  if (!isPageRequest(request)) return undefined;
-  try {
-    const { response, parsed } = readPage(document, url, registry);
-    return resolveExportRequest(request, document, url, parsed, response);
-  } catch {
-    return { ok: false, errorCode: "PARSE_FAILED", message: "解析对话失败，请刷新后重试" };
-  }
 }
 
 export async function handlePageRequestAsync(

@@ -29,9 +29,11 @@ It captures rich interactive conversations (currently ChatGPT `/c/*`, Projects/G
 | :--- | :--- | :--- | :--- |
 | **Source Package** | `<title>-source.zip` | Lossless backup, multi-session merging, and re-editing | Drag directly into **Refolio** |
 | **HTML Bundle** | `<title>-html.zip` | 100% offline archival & sharing with full interactivity | Unzip and double-click `index.html` |
-| **MDX Bundle** | `<title>-mdx.zip` | VS Code MDX Preview, Next.js / Astro / Docusaurus docs | Open folder in VS Code with `MDX Preview` (Trusted Mode), or drop `.zip` into **Refolio** |
+| **MDX Bundle** | `<title>-mdx.zip` | VS Code MDX Preview, Next.js / Astro / Docusaurus docs | Open folder in VS Code with `MDX Preview` (Trusted Mode) |
 | **Markdown Bundle** | `<title>-markdown.zip` | Obsidian / Typora offline knowledge base | Unzip into your Obsidian Vault and open `conversation.md` / `index.md` |
 | **Markdown** | `<title>.md` | Quick plain-text / lightweight archival | Any Markdown editor |
+
+Studio accepts Clipper source packages, Studio workspace project packages (both `*-source.zip`), and conversation JSON files. Project packages contain `projects/<slug>/project.yaml`, MDX pages, and associated assets. Choose the source package for future editing.
 
 ---
 

@@ -331,7 +331,7 @@ func (s *Store) SyncIndex() error {
 			}
 			if widgetItems, err := os.ReadDir(filepath.Join(projDir, "widgets")); err == nil {
 				for _, wi := range widgetItems {
-					if wi.IsDir() || strings.HasPrefix(wi.Name(), ".") || !strings.HasSuffix(wi.Name(), ".json") {
+					if wi.IsDir() || strings.HasPrefix(wi.Name(), ".") || !strings.HasSuffix(wi.Name(), ".dil.json") {
 						continue
 					}
 					if info, err := wi.Info(); err == nil {

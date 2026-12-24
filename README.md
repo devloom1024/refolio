@@ -33,9 +33,11 @@
 | :--- | :--- | :--- | :--- |
 | **原始数据包** | `<标题>-source.zip` | 无损存档、跨会话合并与在 Refolio 中二次编辑 | 直接拖入 **Refolio** 窗口 |
 | **HTML 资源包** | `<标题>-html.zip` | 100% 离线高保真归档与分享，完整保留全部交互实验与原图 | 解压后直接双击 `index.html` 在浏览器打开 |
-| **MDX 资源包** | `<标题>-mdx.zip` | 开发者文档、课程网站（Next.js / Astro / Docusaurus）或本地富交互编辑 | 1. 解压后用 VS Code 打开并通过 `MDX Preview` 预览<br>2. 直接拖入 **Refolio** |
+| **MDX 资源包** | `<标题>-mdx.zip` | 开发者文档、课程网站（Next.js / Astro / Docusaurus）或本地富交互编辑 | 解压后用 VS Code 打开并通过 `MDX Preview` 预览 |
 | **Markdown 资源包** | `<标题>-markdown.zip` | Obsidian / Typora / 笔记软件离线知识库归档 | 解压后直接放进 Obsidian Vault 打开 `conversation.md` / `index.md` |
 | **Markdown** | `<标题>.md` | 快速复制、轻量纯文本归档 | 任意 Markdown 编辑器 |
+
+Studio 可直接导入插件素材包、Studio 工作区项目包（均为 `*-source.zip`）和会话 JSON。项目包包含 `projects/<slug>/project.yaml`、MDX 页面和相关资源。需继续编辑时，请选择源包导出。
 
 ### 导出资源包结构一览
 
